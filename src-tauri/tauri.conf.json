@@ -6,15 +6,15 @@
   "build": {
     "beforeDevCommand": "npm run dev -- --port 5174",
     "devUrl": "http://localhost:5174",
-    "beforeBuildCommand": "npm run build",
+    "beforeBuildCommand": "npm run build:desktop-sidecar && npm run build",
     "frontendDist": "../dist"
   },
   "app": {
     "windows": [
       {
         "title": "TeleCloud — Sınırsız Bulut Disk",
-        "width": 1200,
-        "height": 780,
+        "width": 1240,
+        "height": 800,
         "minWidth": 820,
         "minHeight": 560,
         "resizable": true
@@ -26,12 +26,23 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all",
+    "targets": ["nsis"],
+    "resources": [
+      "resources/node.exe",
+      "resources/telecloud-daemon.cjs"
+    ],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
       "icons/icon.ico",
       "icons/icon.png"
-    ]
+    ],
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": ["Turkish", "English"],
+        "displayLanguageSelector": false
+      }
+    }
   }
 }
