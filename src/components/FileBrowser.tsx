@@ -47,9 +47,14 @@ import { BulkActionBar } from './BulkActionBar';
 interface FileBrowserProps {
   onNewNote?: () => void;
   onShareEncrypted?: (item: DriveItem) => void;
+  externalOverlayOpen?: boolean;
 }
 
-export function FileBrowser({ onNewNote, onShareEncrypted }: FileBrowserProps = {}) {
+export function FileBrowser({
+  onNewNote,
+  onShareEncrypted,
+  externalOverlayOpen = false,
+}: FileBrowserProps = {}) {
   const {
     locale,
     index,
@@ -214,6 +219,7 @@ export function FileBrowser({ onNewNote, onShareEncrypted }: FileBrowserProps = 
       }
       const state = useDriveStore.getState();
       const hasOverlay =
+        externalOverlayOpen ||
         state.commandPaletteOpen ||
         Boolean(state.previewItemId) ||
         Boolean(state.detailsItemId) ||
@@ -285,6 +291,7 @@ export function FileBrowser({ onNewNote, onShareEncrypted }: FileBrowserProps = 
     renamingId,
     movingIds,
     emptyTrashConfirmOpen,
+    externalOverlayOpen,
   ]);
 
   if (activeSection === 'vault' && !vaultKey) {

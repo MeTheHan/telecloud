@@ -52,7 +52,7 @@ function formatBytes(bytes: number): string {
 }
 
 export function VirtualDrivePanel() {
-  const { locale, showToast } = useDriveStore();
+  const { locale, usingDaemonBridge, logout, showToast } = useDriveStore();
   const [status, setStatus] = useState<DesktopDaemonStatus | null>(null);
   const [selectedLetter, setSelectedLetter] = useState('T');
   const [busy, setBusy] = useState(false);
@@ -247,6 +247,10 @@ export function VirtualDrivePanel() {
   const handleDaemonLogout = async () => {
     setBusy(true);
     try {
+      if (usingDaemonBridge) {
+        await logout();
+        return;
+      }
       await logoutDaemonTelegram();
       await refresh();
     } catch (err) {

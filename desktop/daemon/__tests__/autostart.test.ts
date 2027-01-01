@@ -28,12 +28,14 @@ describe('Windows Autostart & Auto-Mount T: Preferences', () => {
     expect(await loadDesktopPrefs(prefsFile)).toEqual({
       autoMount: false,
       preferredDriveLetter: 'T',
+      watchFolders: [],
     });
 
     await saveDesktopPrefs(prefsFile, { autoMount: true, preferredDriveLetter: 'Z' });
     expect(await loadDesktopPrefs(prefsFile)).toEqual({
       autoMount: true,
       preferredDriveLetter: 'Z',
+      watchFolders: [],
     });
 
     let regExists = false;

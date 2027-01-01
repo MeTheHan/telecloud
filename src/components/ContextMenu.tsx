@@ -224,27 +224,6 @@ export function ContextMenu({
       ) : (
         <>
           <MenuRow
-            icon={<Archive className="w-4 h-4 text-sky-400" />}
-            label={t('action.downloadZip', locale)}
-            onClick={() =>
-              handleAction(async () => {
-                const count = await downloadItemsAsZip([item.id]);
-                showToast(
-                  count > 0
-                    ? t('zip.readyToast', locale, { count })
-                    : t('zip.emptyToast', locale),
-                );
-              })
-            }
-          />
-          {item.type === 'file' && onShareEncrypted && (
-            <MenuRow
-              icon={<ShieldCheck className="w-4 h-4 text-emerald-400" />}
-              label={t('action.shareEncrypted', locale)}
-              onClick={() => handleAction(() => onShareEncrypted(item))}
-            />
-          )}
-          <MenuRow
             icon={<Info className="w-4 h-4 text-indigo-400" />}
             label={t('action.details', locale)}
             onClick={() => handleAction(() => setDetailsItemId(item.id))}

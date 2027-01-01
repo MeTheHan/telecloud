@@ -17,7 +17,7 @@ import {
 } from 'lucide-react';
 import { useDriveStore } from '../store/useDriveStore';
 import { t } from '../lib/i18n';
-import { getDaemonStreamUrl, isTauriDesktop } from '../lib/daemonClient';
+import { getDaemonStreamUrl } from '../lib/daemonClient';
 import {
   detectLanguageFromFilename,
   isEditableTextFile,
@@ -47,6 +47,7 @@ export function MediaPreviewModal({ onEditNote }: MediaPreviewModalProps = {}) {
     index,
     activeSection,
     currentFolderId,
+    usingDaemonBridge,
     vaultKey,
     vaultMetaMap,
     setPreviewItemId,
@@ -159,8 +160,8 @@ export function MediaPreviewModal({ onEditNote }: MediaPreviewModalProps = {}) {
       return;
     }
 
-    // In Tauri Desktop, stream non-Vault web videos directly from the local cache-backed daemon (HTTP 206 Range)
-    if (isWebVideo && !item.isVault && isTauriDesktop()) {
+    // In Desktop SSO mode, stream non-Vault web videos directly from the local cache-backed daemon (HTTP 206 Range)
+    if (isWebVideo && !item.isVault && usingDaemonBridge) {
       const streamUrl = getDaemonStreamUrl(item.id);
       if (streamUrl) {
         setObjectUrl(streamUrl);
@@ -198,7 +199,7 @@ export function MediaPreviewModal({ onEditNote }: MediaPreviewModalProps = {}) {
       cancelled = true;
       if (createdUrl) URL.revokeObjectURL(createdUrl);
     };
-  }, [item, mime, isImage, isAudio, isPdf, isText, isVideo, isWebVideo, fetchItemBytes]);
+  }, [item, mime, isImage, isAudio, isPdf, isText, isVideo, isWebVideo, usingDaemonBridge, fetchItemBytes]);
 
   const handleCopyText = async () => {
     if (textContent === null) return;

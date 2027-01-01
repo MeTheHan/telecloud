@@ -185,12 +185,41 @@ describe('TeleCloudDaemon SSO bridge & RFC 7233 video streaming', () => {
     expect(rangeStream.headers.get('content-range')).toBe(`bytes 10-15/${payload.byteLength}`);
     expect(await rangeStream.text()).toBe('ABCDEF');
 
+    // RFC 7233 §2.1: past-EOF end clamps to totalSize - 1 instead of 416
+    const clampedRange = await fetch(
+      `${info.baseUrl}/_telecloud/stream/vid-1?token=${encodeURIComponent(info.token)}`,
+      { headers: { Range: 'bytes=30-99999' } },
+    );
+    expect(clampedRange.status).toBe(206);
+    expect(clampedRange.headers.get('content-range')).toBe(
+      `bytes 30-${payload.byteLength - 1}/${payload.byteLength}`,
+    );
+    expect(await clampedRange.text()).toBe('UVWXYZ');
+
+    // Empty range bytes=- returns 416
+    const emptyRange = await fetch(
+      `${info.baseUrl}/_telecloud/stream/vid-1?token=${encodeURIComponent(info.token)}`,
+      { headers: { Range: 'bytes=-' } },
+    );
+    expect(emptyRange.status).toBe(416);
+
     // Invalid Range (416)
     const badRange = await fetch(
       `${info.baseUrl}/_telecloud/stream/vid-1?token=${encodeURIComponent(info.token)}`,
       { headers: { Range: 'bytes=999-1000' } },
     );
     expect(badRange.status).toBe(416);
+
+    // Watch folder security: reject watching daemon's own session directory
+    const selfWatchRes = await fetch(`${info.baseUrl}/_telecloud/watch`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-TeleCloud-Token': info.token,
+      },
+      body: JSON.stringify({ action: 'add', localPath: path.dirname(sessionFile) }),
+    });
+    expect(selfWatchRes.status).toBe(400);
   });
 
   it('supports QR login flow via /_telecloud/auth/qr/start and /status', async () => {

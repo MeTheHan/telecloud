@@ -475,6 +475,7 @@ export function DriveLayout() {
             <RecentView />
           ) : (
             <FileBrowser
+              externalOverlayOpen={Boolean(noteTarget) || duplicatesOpen || Boolean(shareModalState)}
               onNewNote={() =>
                 setNoteTarget({
                   initialName: 'not.md',

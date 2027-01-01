@@ -161,6 +161,7 @@ export interface DriveStoreState {
   authStep: AuthStep;
   isRestoringSession: boolean;
   mode: 'telegram' | 'demo' | null;
+  usingDaemonBridge: boolean;
   user: TelegramUser | null;
   qrUrl: string | null;
   authError: string | null;
@@ -405,6 +406,7 @@ export const useDriveStore = create<DriveStoreState>((set, get) => {
       authStep: 'authenticated',
       isRestoringSession: false,
       mode: transport.mode,
+      usingDaemonBridge: transport instanceof DaemonBridgeTransport,
       user,
       qrUrl: null,
       authError: null,
@@ -416,6 +418,7 @@ export const useDriveStore = create<DriveStoreState>((set, get) => {
     authStep: 'idle',
     isRestoringSession: hasSavedSessionFlag(),
     mode: null,
+    usingDaemonBridge: false,
     user: null,
     qrUrl: null,
     authError: null,
@@ -511,6 +514,10 @@ export const useDriveStore = create<DriveStoreState>((set, get) => {
     },
     resetAuthStep: () => {
       pendingQrPasswordResolver = null;
+      if (activeTransport && get().authStep !== 'authenticated') {
+        void activeTransport.disconnect().catch(() => {});
+        activeTransport = null;
+      }
       set({ authStep: 'idle', qrUrl: null, authError: null });
     },
 
@@ -758,6 +765,7 @@ export const useDriveStore = create<DriveStoreState>((set, get) => {
         authStep: 'idle',
         isRestoringSession: false,
         mode: null,
+        usingDaemonBridge: false,
         user: null,
         qrUrl: null,
         authError: null,
@@ -995,8 +1003,10 @@ export const useDriveStore = create<DriveStoreState>((set, get) => {
         payloadBytes = await encryptVaultBuffer(key, rawBytes);
         storedName = `vault-${id.slice(0, 8)}`;
         const prevMeta = existing ? get().vaultMetaMap[existing.id] : undefined;
+        const { sha256: _staleSha, ...restPrevMeta } = prevMeta ?? {};
+        void _staleSha;
         nextVaultMeta = {
-          ...(prevMeta ?? {}),
+          ...restPrevMeta,
           name: trimmedName,
           mimeType,
         };
@@ -1036,7 +1046,7 @@ export const useDriveStore = create<DriveStoreState>((set, get) => {
         starred: existing?.starred ?? false,
         isVault,
         encryptedMeta,
-        tags: existing?.tags,
+        tags: isVault ? undefined : existing?.tags,
         chunks: [{ messageId: uploaded.messageId, size: uploaded.size, partIndex: 0 }],
       };
 
@@ -1048,7 +1058,9 @@ export const useDriveStore = create<DriveStoreState>((set, get) => {
             ? { ...s.vaultMetaMap, [id]: nextVaultMeta }
             : s.vaultMetaMap,
       }));
-      scheduleRemoteSync(nextIndex, true);
+      const ns = activeTransport.mode ?? get().mode ?? 'telegram';
+      void saveCachedIndex(nextIndex, ns);
+      await activeTransport.savePinnedIndex(nextIndex);
 
       if (oldMsgIds.length > 0) {
         await activeTransport.deleteMessages(oldMsgIds).catch(() => {});
@@ -1108,6 +1120,9 @@ export const useDriveStore = create<DriveStoreState>((set, get) => {
     },
 
     importEncryptedSharePackage: async (bytes, passphrase, saveToCloud) => {
+      if (saveToCloud && get().activeSection === 'vault' && !get().vaultKey) {
+        throw new Error('Vault must be unlocked before saving decrypted files into Vault');
+      }
       const opened = await openSharePackage(bytes, passphrase);
       if (saveToCloud && activeQueue) {
         const copy = new Uint8Array(opened.data.byteLength);

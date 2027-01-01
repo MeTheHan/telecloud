@@ -116,26 +116,31 @@ fn spawn_embedded_daemon(app: &tauri::AppHandle) -> Option<Child> {
 
 const ALLOWED_UPDATE_PREFIX: &str = "https://github.com/MeTheHan/telecloud/releases/download/";
 
+fn is_safe_segment(seg: &str) -> bool {
+    !seg.is_empty()
+        && seg.len() <= 128
+        && seg != "."
+        && seg != ".."
+        && !seg.contains("..")
+        && seg
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
 fn validate_update_download_url(url: &str) -> Result<String, String> {
     let trimmed = url.trim();
-    if !trimmed.starts_with(ALLOWED_UPDATE_PREFIX) {
-        return Err("Update URL is not from the official TeleCloud GitHub Releases repository".into());
+    let rest = trimmed
+        .strip_prefix(ALLOWED_UPDATE_PREFIX)
+        .ok_or_else(|| "Update URL is not from the official TeleCloud GitHub Releases repository".to_string())?;
+    let mut parts = rest.split('/');
+    let tag = parts.next().unwrap_or("");
+    let filename = parts.next().unwrap_or("");
+    if parts.next().is_some() || !is_safe_segment(tag) || !is_safe_segment(filename) {
+        return Err("Update URL path format is invalid".into());
     }
-    if !trimmed.to_ascii_lowercase().ends_with(".exe") {
+    if !filename.to_ascii_lowercase().ends_with(".exe") {
         return Err("Only Windows .exe installer updates are allowed".into());
     }
-    if trimmed.contains("..")
-        || trimmed.chars().any(|c| {
-            c.is_whitespace() || matches!(c, '?' | '#' | ';' | '&' | '|' | '$' | '`' | '"' | '\'' | '\\')
-        })
-    {
-        return Err("Update URL contains disallowed characters".into());
-    }
-    let filename = trimmed
-        .rsplit('/')
-        .next()
-        .filter(|s| !s.is_empty() && s.len() <= 128)
-        .ok_or_else(|| "Invalid installer filename".to_string())?;
     Ok(filename.to_string())
 }
 
@@ -157,7 +162,16 @@ async fn install_desktop_update(app: tauri::AppHandle, download_url: String) -> 
 
         tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
             let mut cmd = Command::new("curl.exe");
-            cmd.args(["-fsSL", "--max-time", "300", "-o"])
+            cmd.args([
+                "-fsSL",
+                "--proto",
+                "=https",
+                "--proto-redir",
+                "=https",
+                "--max-time",
+                "300",
+                "-o",
+            ])
                 .arg(&dest_clone)
                 .arg(&url_clone)
                 .stdin(Stdio::null())
@@ -330,5 +344,8 @@ mod tests {
         assert!(validate_update_download_url("https://github.com/MeTheHan/telecloud/releases/download/v1.2.0/run.bat").is_err());
         assert!(validate_update_download_url("https://github.com/MeTheHan/telecloud/releases/download/v1.2.0/../evil.exe").is_err());
         assert!(validate_update_download_url("https://github.com/MeTheHan/telecloud/releases/download/v1.2.0/a.exe?x=1").is_err());
+        assert!(validate_update_download_url("https://github.com/MeTheHan/telecloud/releases/download/v1.2.0/%2e%2e/evil.exe").is_err());
+        assert!(validate_update_download_url("https://github.com/MeTheHan/telecloud/releases/download/v1.2.0/a:b.exe").is_err());
+        assert!(validate_update_download_url("https://github.com/MeTheHan/telecloud/releases/download/v1.2.0/sub/a.exe").is_err());
     }
 }

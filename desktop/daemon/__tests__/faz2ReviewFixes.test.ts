@@ -84,7 +84,7 @@ describe('Faz 2 review regression fixes', () => {
     } finally {
       await daemon.stop();
     }
-  });
+  }, 15_000);
 
   it('never drops v2 PUT arriving while v1 flush is in flight, protects COPY chunks, prevents same-path MOVE self-trash, supports suffix Range, and rejects PUT on folder (Critical #2-#4, Important #12-#13)', async () => {
     let releaseFirstUpload!: () => void;

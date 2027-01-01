@@ -137,7 +137,7 @@ export class WatchSyncManager {
     this.stopped = false;
     this.configs = folders.map((f) => ({ ...f }));
 
-    // Close watchers that are no longer present or disabled
+    // Close watchers and pending debounce timers that are no longer present or disabled
     const activeIds = new Set(this.configs.filter((c) => c.enabled).map((c) => c.id));
     for (const [id, watcher] of this.watchers.entries()) {
       if (!activeIds.has(id)) {
@@ -147,6 +147,13 @@ export class WatchSyncManager {
           // ignore
         }
         this.watchers.delete(id);
+      }
+    }
+    for (const [timerKey, timer] of this.pendingTimers.entries()) {
+      const folderId = timerKey.split('::')[0];
+      if (!activeIds.has(folderId)) {
+        clearTimeout(timer);
+        this.pendingTimers.delete(timerKey);
       }
     }
 
@@ -287,22 +294,34 @@ export class WatchSyncManager {
   }
 
   private enqueueFileSync(cfg: WatchFolderConfig, relPath: string): void {
+    const cfgId = cfg.id;
     const task = async () => {
-      if (this.stopped || !cfg.enabled || !this.opts.isOnline()) return;
+      if (this.stopped || !this.opts.isOnline()) return;
+      const liveCfg = this.configs.find((c) => c.id === cfgId && c.enabled);
+      if (!liveCfg) return;
       const transport = this.opts.getTransport();
       if (!transport) return;
-      const fullPath = path.join(cfg.localPath, ...relPath.split('/'));
+
+      const safeSegments = relPath.replaceAll('\\', '/').split('/').filter(Boolean);
+      if (
+        safeSegments.length === 0 ||
+        safeSegments.some((seg) => seg === '.' || seg === '..' || seg.includes(':') || seg.includes('\0'))
+      ) {
+        // Reject path traversal or invalid segments outside the watched root
+        return;
+      }
+      const fullPath = path.join(liveCfg.localPath, ...safeSegments);
 
       let stat: fsSync.Stats;
       try {
-        stat = await fs.stat(fullPath);
+        stat = await fs.lstat(fullPath);
       } catch {
         // File was deleted locally -> backup-only mode NEVER deletes remote files!
         return;
       }
-      if (!stat.isFile() || stat.size > MAX_WATCH_FILE_BYTES) return;
+      if (stat.isSymbolicLink() || !stat.isFile() || stat.size > MAX_WATCH_FILE_BYTES) return;
 
-      const stateKey = `${cfg.id}::${relPath}`;
+      const stateKey = `${liveCfg.id}::${relPath}`;
       const prev = this.state[stateKey];
       if (prev && Math.abs(prev.mtimeMs - stat.mtimeMs) < 2 && prev.size === stat.size) {
         return;
@@ -318,7 +337,7 @@ export class WatchSyncManager {
 
       const parentId = this.ensureRemoteFolderChain([
         BACKUPS_ROOT_NAME,
-        cfg.remoteFolderName,
+        liveCfg.remoteFolderName,
         ...segments,
       ]);
 

@@ -91,6 +91,9 @@ export class DaemonBridgeTransport implements TelegramTransport {
         if (poll.user) this.cachedUser = poll.user;
         return;
       }
+      if (poll.status === 'idle') {
+        throw new Error('QR login session expired or was reset');
+      }
       if (poll.status === 'error') {
         throw new Error(poll.error ?? 'QR login failed');
       }

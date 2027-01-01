@@ -122,12 +122,15 @@ function sendJson(res: http.ServerResponse, status: number, payload: unknown): v
 
 export class TeleCloudDaemon {
   private readonly opts: DaemonOptions;
+  private readonly baseDir: string;
   private readonly cache: LocalDiskCache;
   private readonly sessionFile: string;
   private readonly prefsFile: string;
   private readonly appExePath: string;
   private readonly watchSync: WatchSyncManager;
   private readonly token: string;
+  private readonly streamDownloads = new Map<string, Promise<string>>();
+  private readonly ephemeralStreamFiles = new Set<string>();
   private prefs: DesktopPrefs = { autoMount: false, preferredDriveLetter: 'T', watchFolders: [] };
   private transport: TelegramTransport | null;
   private pendingAuthTransport: TelegramTransport | null = null;
@@ -156,10 +159,14 @@ export class TeleCloudDaemon {
 
   constructor(opts: DaemonOptions = {}) {
     this.opts = opts;
-    const baseDir = path.join(process.env.LOCALAPPDATA ?? os.tmpdir(), 'TeleCloud');
-    this.cache = new LocalDiskCache(opts.cacheDir ?? path.join(baseDir, 'cache'), opts.cacheMaxBytes);
-    this.sessionFile = opts.sessionFile ?? path.join(baseDir, 'session.txt');
-    this.prefsFile = opts.prefsFile ?? path.join(baseDir, 'desktop-prefs.json');
+    const activePlatform = opts.platform ?? process.platform;
+    this.baseDir =
+      activePlatform === 'win32'
+        ? path.join(process.env.LOCALAPPDATA ?? path.join(os.homedir(), 'AppData', 'Local'), 'TeleCloud')
+        : path.join(os.homedir(), '.telecloud');
+    this.cache = new LocalDiskCache(opts.cacheDir ?? path.join(this.baseDir, 'cache'), opts.cacheMaxBytes);
+    this.sessionFile = opts.sessionFile ?? path.join(this.baseDir, 'session.txt');
+    this.prefsFile = opts.prefsFile ?? path.join(this.baseDir, 'desktop-prefs.json');
     this.appExePath = opts.appExePath ?? resolveTeleCloudExePath();
     this.transport = opts.transport ?? null;
     this.index = createEmptyIndex(opts.deviceId ?? `desktop-${os.hostname()}`);
@@ -359,10 +366,18 @@ export class TeleCloudDaemon {
     return { port: actualPort, baseUrl, webdavUrl, token: this.token };
   }
 
+  private async cleanupEphemeralStreams(): Promise<void> {
+    for (const filePath of Array.from(this.ephemeralStreamFiles)) {
+      this.ephemeralStreamFiles.delete(filePath);
+      await fs.unlink(filePath).catch(() => {});
+    }
+  }
+
   async stop(): Promise<void> {
     if (this.stopped) return;
     this.stopped = true;
     this.watchSync.stopAll();
+    await this.cleanupEphemeralStreams();
     if (this.syncTimer) {
       clearInterval(this.syncTimer);
       this.syncTimer = null;
@@ -463,29 +478,69 @@ export class TeleCloudDaemon {
       return cachedPath;
     }
 
-    const sortedChunks = [...item.chunks].sort((a, b) => a.partIndex - b.partIndex);
-    const parts: Uint8Array[] = [];
-    let totalBytes = 0;
-    for (const chunk of sortedChunks) {
-      const bytes = await this.transport.downloadFile({ messageId: chunk.messageId });
-      parts.push(bytes);
-      totalBytes += bytes.byteLength;
-    }
+    const existing = this.streamDownloads.get(cacheKey);
+    if (existing) return existing;
 
-    const merged = new Uint8Array(totalBytes);
-    let offset = 0;
-    for (const part of parts) {
-      merged.set(part, offset);
-      offset += part.byteLength;
-    }
+    const task = (async () => {
+      if (!this.transport) throw new Error('Not signed in');
+      const sortedChunks = [...item.chunks].sort((a, b) => a.partIndex - b.partIndex);
+      const parts: Uint8Array[] = [];
+      let totalBytes = 0;
+      for (const chunk of sortedChunks) {
+        const bytes = await this.transport.downloadFile({ messageId: chunk.messageId });
+        parts.push(bytes);
+        totalBytes += bytes.byteLength;
+      }
 
-    if (totalBytes <= this.cache.getStats().maxBytes) {
-      return await this.cache.putBuffer(cacheKey, merged, 'clean');
-    }
+      const merged = new Uint8Array(totalBytes);
+      let offset = 0;
+      for (const part of parts) {
+        merged.set(part, offset);
+        offset += part.byteLength;
+      }
 
-    const tmpPath = path.join(os.tmpdir(), `telecloud-stream-${item.id}.bin`);
-    await fs.writeFile(tmpPath, merged);
-    return tmpPath;
+      if (totalBytes <= this.cache.getStats().maxBytes) {
+        return await this.cache.putBuffer(cacheKey, merged, 'clean');
+      }
+
+      const tmpPath = path.join(os.tmpdir(), `telecloud-stream-${item.id}.bin`);
+      await fs.writeFile(tmpPath, merged);
+      this.ephemeralStreamFiles.add(tmpPath);
+      return tmpPath;
+    })().finally(() => {
+      this.streamDownloads.delete(cacheKey);
+    });
+
+    this.streamDownloads.set(cacheKey, task);
+    return task;
+  }
+
+  private async pipeFileToResponse(
+    res: http.ServerResponse,
+    filePath: string,
+    opts?: { start: number; end: number },
+  ): Promise<void> {
+    await new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const done = (err?: Error) => {
+        if (settled) return;
+        settled = true;
+        res.off('close', onClose);
+        if (err) reject(err);
+        else resolve();
+      };
+      const stream = opts
+        ? fsSync.createReadStream(filePath, { start: opts.start, end: opts.end })
+        : fsSync.createReadStream(filePath);
+      const onClose = () => {
+        stream.destroy();
+        done();
+      };
+      res.on('close', onClose);
+      stream.on('error', (err) => done(err));
+      stream.on('end', () => done());
+      stream.pipe(res);
+    });
   }
 
   private async handleStreamRequest(
@@ -534,17 +589,12 @@ export class TeleCloudDaemon {
         res.end();
         return;
       }
-      await new Promise<void>((resolve, reject) => {
-        const stream = fsSync.createReadStream(filePath);
-        stream.on('error', reject);
-        stream.on('end', resolve);
-        stream.pipe(res);
-      });
+      await this.pipeFileToResponse(res, filePath);
       return;
     }
 
     const match = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim());
-    if (!match) {
+    if (!match || (!match[1] && !match[2]) || totalSize === 0) {
       res.writeHead(416, { 'Content-Range': `bytes */${totalSize}` });
       res.end();
       return;
@@ -555,14 +605,23 @@ export class TeleCloudDaemon {
     if (!match[1] && match[2]) {
       // Suffix byte range: bytes=-500
       const suffix = Number(match[2]);
+      if (!Number.isFinite(suffix) || suffix <= 0) {
+        res.writeHead(416, { 'Content-Range': `bytes */${totalSize}` });
+        res.end();
+        return;
+      }
       start = Math.max(0, totalSize - suffix);
       end = totalSize - 1;
+    } else if (Number.isFinite(end)) {
+      // RFC 7233 §2.1: clamp past-EOF end to totalSize - 1 when start is valid
+      end = Math.min(end, totalSize - 1);
     }
+
     if (
       !Number.isFinite(start) ||
       !Number.isFinite(end) ||
       start < 0 ||
-      end >= totalSize ||
+      start >= totalSize ||
       start > end
     ) {
       res.writeHead(416, { 'Content-Range': `bytes */${totalSize}` });
@@ -578,12 +637,7 @@ export class TeleCloudDaemon {
       'Content-Length': chunkSize,
       'Cache-Control': 'private, max-age=60',
     });
-    await new Promise<void>((resolve, reject) => {
-      const stream = fsSync.createReadStream(filePath, { start, end });
-      stream.on('error', reject);
-      stream.on('end', resolve);
-      stream.pipe(res);
-    });
+    await this.pipeFileToResponse(res, filePath, { start, end });
   }
 
   private async handleControlApi(
@@ -695,6 +749,37 @@ export class TeleCloudDaemon {
             return;
           }
           const resolved = path.resolve(rawPath);
+          const resolvedRoot = path.parse(resolved).root;
+          if (resolved.toLowerCase() === resolvedRoot.toLowerCase()) {
+            sendJson(res, 400, { error: 'Cannot watch an entire drive or filesystem root' });
+            return;
+          }
+          const mountStatus = await this.mountManager?.getStatus();
+          if (mountStatus?.mounted && mountStatus.driveLetter) {
+            const mountPrefix = `${mountStatus.driveLetter.toLowerCase()}:`;
+            if (resolved.toLowerCase().startsWith(mountPrefix)) {
+              sendJson(res, 400, { error: 'Cannot watch the TeleCloud virtual drive itself' });
+              return;
+            }
+          }
+          const guardedDirs = [
+            path.resolve(this.baseDir),
+            path.resolve(path.dirname(this.sessionFile)),
+            path.resolve(path.dirname(this.prefsFile)),
+          ];
+          const normResolved = resolved.replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase();
+          for (const gDir of guardedDirs) {
+            const normGuard = gDir.replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase();
+            if (
+              normResolved === normGuard ||
+              normResolved.startsWith(`${normGuard}/`) ||
+              normGuard.startsWith(`${normResolved}/`)
+            ) {
+              sendJson(res, 400, { error: 'Cannot watch TeleCloud internal app data directory' });
+              return;
+            }
+          }
+
           let stat: fsSync.Stats;
           try {
             stat = await fs.stat(resolved);
@@ -706,8 +791,14 @@ export class TeleCloudDaemon {
             sendJson(res, 400, { error: 'Path must be a directory' });
             return;
           }
-          const remoteName =
+          const rawRemoteName =
             String(body.remoteFolderName ?? '').trim() || path.basename(resolved) || 'Backup';
+          const remoteName =
+            rawRemoteName
+              .replace(/[/\\:*?"<>|]/g, '-')
+              .replace(/\.\.+/g, '-')
+              .replace(/[\x00-\x1f]/g, '')
+              .trim() || 'Backup';
           const already = current.find(
             (w) => w.localPath.toLowerCase() === resolved.toLowerCase(),
           );
@@ -980,6 +1071,7 @@ export class TeleCloudDaemon {
 
       if (method === 'POST' && pathname === '/_telecloud/auth/logout') {
         this.watchSync.stopAll();
+        await this.cleanupEphemeralStreams();
         await this.davServer?.flushPendingWrites().catch(() => {});
         await this.mountManager?.unmount().catch(() => {});
         if (this.transport) {

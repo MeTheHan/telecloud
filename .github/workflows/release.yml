@@ -105,20 +105,25 @@ jobs:
       - name: Generate SHA256SUMS.txt & publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           INPUT_TAG: ${{ inputs.tag }}
           REF_NAME: ${{ github.ref_name }}
         run: |
+          set -euo pipefail
           TAG="${INPUT_TAG:-$REF_NAME}"
-          cd release-artifacts
+          mkdir -p release-flat
+          find release-artifacts -type f \( -name '*-setup.exe' -o -name '*.dmg' -o -name '*.AppImage' -o -name '*.deb' \) -exec cp -f {} release-flat/ \;
+          cd release-flat
+          ls -la
           sha256sum * > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
           cat > /tmp/release-notes.md <<EOF
-          ## TeleCloud ${TAG} — Cross-Platform Desktop & Complete Cloud OS
+          ## TeleCloud ${TAG} — Complete Cloud OS (Windows, macOS & Linux)
 
           Download the installer for your operating system below:
           - **Windows:** \`*-setup.exe\` (no Admin permission, Node.js, or terminal required)
-          - **macOS (Apple Silicon):** \`*.dmg\`
+          - **macOS (Apple Silicon):** \`*.dmg\` *(unsigned open-source build: Right-Click → Open on first launch)*
           - **Linux:** \`*.AppImage\` or \`*.deb\`
 
           ### SHA-256 Checksums
