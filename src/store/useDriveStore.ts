@@ -25,6 +25,7 @@ import {
   createVaultConfig,
   decryptVaultBuffer,
   decryptVaultMetadata,
+  encryptVaultBuffer,
   encryptVaultMetadata,
   unlockVault,
   type VaultItemMetadata,
@@ -32,6 +33,8 @@ import {
 import { detectDownloadStrategy, saveBytesToDevice } from '../lib/downloadHelper';
 import type { FileWithRelativePath } from '../lib/folderUpload';
 import { DEFAULT_LOCALE, t } from '../lib/i18n';
+import { createSharePackage, openSharePackage } from '../lib/sharePackage';
+import { buildZipArchive, type ZipInputEntry } from '../lib/zipBuilder';
 import { normalizePhoneNumber } from '../lib/phone';
 import {
   createEmptyIndex,
@@ -165,6 +168,7 @@ export interface DriveStoreState {
   detailsItemId: string | null;
   commandPaletteOpen: boolean;
   mediaFilter: MediaFilter;
+  activeTagFilter: string | null;
   isOnline: boolean;
   isSyncing: boolean;
   toastMessage: string | null;
@@ -194,6 +198,7 @@ export interface DriveStoreState {
   setDetailsItemId: (itemId: string | null) => void;
   setCommandPaletteOpen: (open: boolean) => void;
   setMediaFilter: (filter: MediaFilter) => void;
+  setActiveTagFilter: (tag: string | null) => void;
   setPreviewItemId: (itemId: string | null) => void;
   showToast: (message: string | null, durationMs?: number) => void;
   resetAuthStep: () => void;
@@ -214,6 +219,15 @@ export interface DriveStoreState {
   renameItem: (itemId: string, newName: string) => Promise<void>;
   moveItem: (itemId: string, newParentId: string) => Promise<void>;
   toggleStar: (itemId: string) => Promise<void>;
+  setItemTags: (itemId: string, tags: string[]) => Promise<void>;
+  saveTextFile: (opts: { itemId?: string; name: string; content: string }) => Promise<string>;
+  downloadItemsAsZip: (ids: string[], archiveName?: string) => Promise<number>;
+  exportEncryptedSharePackage: (itemId: string, passphrase: string) => Promise<void>;
+  importEncryptedSharePackage: (
+    bytes: Uint8Array,
+    passphrase: string,
+    saveToCloud: boolean,
+  ) => Promise<{ name: string; mimeType: string; size: number }>;
   trashItem: (itemId: string) => Promise<void>;
   restoreItem: (itemId: string) => Promise<void>;
   permanentlyDeleteItem: (itemId: string) => Promise<void>;
@@ -407,6 +421,7 @@ export const useDriveStore = create<DriveStoreState>((set, get) => {
     detailsItemId: null,
     commandPaletteOpen: false,
     mediaFilter: 'all',
+    activeTagFilter: null,
     isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
     isSyncing: false,
     toastMessage: null,
@@ -473,6 +488,7 @@ export const useDriveStore = create<DriveStoreState>((set, get) => {
     setDetailsItemId: (detailsItemId) => set({ detailsItemId }),
     setCommandPaletteOpen: (commandPaletteOpen) => set({ commandPaletteOpen }),
     setMediaFilter: (mediaFilter) => set({ mediaFilter }),
+    setActiveTagFilter: (activeTagFilter) => set({ activeTagFilter, selectedIds: [] }),
     setPreviewItemId: (previewItemId) => set({ previewItemId }),
     showToast: (toastMessage, durationMs = 3500) => {
       if (toastTimer) clearTimeout(toastTimer);
@@ -813,6 +829,207 @@ export const useDriveStore = create<DriveStoreState>((set, get) => {
       const nextIndex = upsertItem(get().index, updated, now);
       set({ index: nextIndex });
       scheduleRemoteSync(nextIndex);
+    },
+
+    setItemTags: async (itemId, tags) => {
+      assertOnline();
+      const target = get().index.items.find((i) => i.id === itemId);
+      if (!target) return;
+      const cleanTags = Array.from(
+        new Set(tags.map((x) => x.trim().toLowerCase()).filter(Boolean)),
+      ).slice(0, 8);
+      const now = Date.now();
+
+      if (target.isVault) {
+        const key = get().vaultKey;
+        if (!key) throw new Error('Vault must be unlocked');
+        const prevMeta = get().vaultMetaMap[itemId] ?? {
+          name: target.name,
+          mimeType: target.mimeType,
+        };
+        const nextMeta: VaultItemMetadata = { ...prevMeta, tags: cleanTags };
+        const encryptedMeta = await encryptVaultMetadata(key, nextMeta);
+        const updated: DriveItem = {
+          ...target,
+          tags: undefined,
+          encryptedMeta,
+          updatedAt: now,
+        };
+        const nextIndex = upsertItem(get().index, updated, now);
+        set((s) => ({
+          index: nextIndex,
+          vaultMetaMap: { ...s.vaultMetaMap, [itemId]: nextMeta },
+        }));
+        scheduleRemoteSync(nextIndex);
+        return;
+      }
+
+      const updated: DriveItem = {
+        ...target,
+        tags: cleanTags.length > 0 ? cleanTags : undefined,
+        updatedAt: now,
+      };
+      const nextIndex = upsertItem(get().index, updated, now);
+      set({ index: nextIndex });
+      scheduleRemoteSync(nextIndex);
+    },
+
+    saveTextFile: async ({ itemId, name, content }) => {
+      assertOnline();
+      if (!activeTransport) throw new Error('Not connected');
+      const trimmedName = name.trim() || 'Not.md';
+      const lower = trimmedName.toLowerCase();
+      const mimeType = lower.endsWith('.md')
+        ? 'text/markdown'
+        : lower.endsWith('.json')
+          ? 'application/json'
+          : 'text/plain';
+
+      const existing = itemId ? get().index.items.find((i) => i.id === itemId) ?? null : null;
+      const isVault = existing ? existing.isVault : get().activeSection === 'vault';
+      const parentId = existing ? existing.parentId : get().currentFolderId;
+      const id =
+        existing?.id ??
+        (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `note-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+
+      const rawBytes = new TextEncoder().encode(content);
+      const now = Date.now();
+      let payloadBytes = rawBytes;
+      let storedName = trimmedName;
+      let encryptedMeta: string | null = null;
+      let nextVaultMeta: VaultItemMetadata | null = null;
+
+      if (isVault) {
+        const key = get().vaultKey;
+        if (!key) throw new Error('Vault must be unlocked');
+        payloadBytes = await encryptVaultBuffer(key, rawBytes);
+        storedName = `vault-${id.slice(0, 8)}`;
+        const prevMeta = existing ? get().vaultMetaMap[existing.id] : undefined;
+        nextVaultMeta = {
+          ...(prevMeta ?? {}),
+          name: trimmedName,
+          mimeType,
+        };
+        encryptedMeta = await encryptVaultMetadata(key, nextVaultMeta);
+      }
+
+      const caption = isVault
+        ? JSON.stringify({ tc: 1, id, vault: 1, part: 0, total: 1 })
+        : JSON.stringify({
+            tc: 1,
+            id,
+            pid: parentId,
+            name: trimmedName,
+            part: 0,
+            total: 1,
+            mime: mimeType,
+          });
+
+      const uploaded = await activeTransport.uploadFile({
+        data: payloadBytes,
+        filename: isVault ? `${storedName}.tcv` : trimmedName,
+        caption,
+      });
+
+      const oldMsgIds = existing ? existing.chunks.map((c) => c.messageId) : [];
+
+      const item: DriveItem = {
+        id,
+        type: 'file',
+        name: storedName,
+        parentId,
+        size: rawBytes.byteLength,
+        mimeType: isVault ? 'application/octet-stream' : mimeType,
+        createdAt: existing?.createdAt ?? now,
+        updatedAt: now,
+        trashedAt: null,
+        starred: existing?.starred ?? false,
+        isVault,
+        encryptedMeta,
+        tags: existing?.tags,
+        chunks: [{ messageId: uploaded.messageId, size: uploaded.size, partIndex: 0 }],
+      };
+
+      const nextIndex = upsertItem(get().index, item, now);
+      set((s) => ({
+        index: nextIndex,
+        vaultMetaMap:
+          isVault && nextVaultMeta
+            ? { ...s.vaultMetaMap, [id]: nextVaultMeta }
+            : s.vaultMetaMap,
+      }));
+      scheduleRemoteSync(nextIndex, true);
+
+      if (oldMsgIds.length > 0) {
+        await activeTransport.deleteMessages(oldMsgIds).catch(() => {});
+      }
+      return id;
+    },
+
+    downloadItemsAsZip: async (ids, archiveName) => {
+      const { index, vaultMetaMap, vaultKey } = get();
+      const entries: ZipInputEntry[] = [];
+      const visited = new Set<string>();
+
+      const collect = async (item: DriveItem, prefix: string) => {
+        if (visited.has(item.id) || item.trashedAt !== null) return;
+        if (item.isVault && !vaultKey) return;
+        visited.add(item.id);
+        const name = vaultMetaMap[item.id]?.name ?? item.name;
+        const relPath = prefix ? `${prefix}/${name}` : name;
+
+        if (item.type === 'folder') {
+          const children = index.items.filter(
+            (c) => c.parentId === item.id && c.trashedAt === null && c.isVault === item.isVault,
+          );
+          for (const child of children) {
+            await collect(child, relPath);
+          }
+        } else {
+          const bytes = await get().fetchItemBytes(item.id);
+          entries.push({ path: relPath, data: bytes, modifiedAt: new Date(item.updatedAt) });
+        }
+      };
+
+      for (const id of ids) {
+        const found = index.items.find((i) => i.id === id);
+        if (found) await collect(found, '');
+      }
+      if (entries.length === 0) return 0;
+
+      const zipBytes = buildZipArchive(entries);
+      const outName = archiveName
+        ? archiveName.toLowerCase().endsWith('.zip')
+          ? archiveName
+          : `${archiveName}.zip`
+        : 'TeleCloud-Archive.zip';
+      await saveBytesToDevice(zipBytes, outName, 'application/zip');
+      return entries.length;
+    },
+
+    exportEncryptedSharePackage: async (itemId, passphrase) => {
+      const item = get().index.items.find((i) => i.id === itemId);
+      if (!item || item.type !== 'file') throw new Error('File not found');
+      const name = get().vaultMetaMap[item.id]?.name ?? item.name;
+      const mimeType = get().vaultMetaMap[item.id]?.mimeType ?? item.mimeType;
+      const bytes = await get().fetchItemBytes(item.id);
+      const pkg = await createSharePackage({ name, mimeType, data: bytes }, passphrase);
+      await saveBytesToDevice(pkg, `${name}.tcv`, 'application/octet-stream');
+    },
+
+    importEncryptedSharePackage: async (bytes, passphrase, saveToCloud) => {
+      const opened = await openSharePackage(bytes, passphrase);
+      if (saveToCloud && activeQueue) {
+        const copy = new Uint8Array(opened.data.byteLength);
+        copy.set(opened.data);
+        const file = new File([copy.buffer], opened.name, { type: opened.mimeType });
+        await get().uploadFiles([file]);
+      } else {
+        await saveBytesToDevice(opened.data, opened.name, opened.mimeType);
+      }
+      return { name: opened.name, mimeType: opened.mimeType, size: opened.data.byteLength };
     },
 
     trashItem: async (itemId) => {
