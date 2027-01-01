@@ -896,7 +896,7 @@ export const useDriveStore = create<DriveStoreState>((set, get) => {
 
       const rawBytes = new TextEncoder().encode(content);
       const now = Date.now();
-      let payloadBytes = rawBytes;
+      let payloadBytes: Uint8Array = rawBytes;
       let storedName = trimmedName;
       let encryptedMeta: string | null = null;
       let nextVaultMeta: VaultItemMetadata | null = null;

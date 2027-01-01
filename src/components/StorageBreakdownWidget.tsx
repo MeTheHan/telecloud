@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { ChevronDown, Infinity as InfinityIcon } from 'lucide-react';
+import { ChevronDown, CopyCheck, Infinity as InfinityIcon } from 'lucide-react';
 import { useDriveStore } from '../store/useDriveStore';
+import { findDuplicateGroups } from '../lib/duplicates';
 import { t } from '../lib/i18n';
 import { formatBytes } from './FileCard';
 
@@ -14,9 +15,21 @@ interface CategorySlice {
   dot: string;
 }
 
-export function StorageBreakdownWidget() {
-  const { locale, index, setSection } = useDriveStore();
+interface StorageBreakdownWidgetProps {
+  onOpenDuplicates?: () => void;
+}
+
+export function StorageBreakdownWidget({ onOpenDuplicates }: StorageBreakdownWidgetProps = {}) {
+  const { locale, index, vaultKey, vaultMetaMap, setSection } = useDriveStore();
   const [expanded, setExpanded] = useState(false);
+
+  const duplicateExtraCount = useMemo(() => {
+    const metaMap = new Map(Object.entries(vaultMetaMap));
+    return findDuplicateGroups(index.items, metaMap, Boolean(vaultKey)).reduce(
+      (sum, g) => sum + (g.items.length - 1),
+      0,
+    );
+  }, [index.items, vaultMetaMap, vaultKey]);
 
   const { totalBytes, activeCount, slices } = useMemo(() => {
     let photosB = 0,
@@ -191,6 +204,23 @@ export function StorageBreakdownWidget() {
                   </span>
                 </button>
               ))}
+              {onOpenDuplicates && (
+                <button
+                  type="button"
+                  onClick={onOpenDuplicates}
+                  className="mt-1.5 w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-xl bg-sky-500/10 hover:bg-sky-500/20 text-[11px] font-semibold text-sky-600 dark:text-sky-300 transition-colors cursor-pointer"
+                >
+                  <span className="flex items-center gap-1.5 truncate">
+                    <CopyCheck className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">{t('dup.title', locale)}</span>
+                  </span>
+                  {duplicateExtraCount > 0 && (
+                    <span className="px-1.5 py-0.5 rounded-md bg-amber-500/20 text-amber-600 dark:text-amber-300 text-[10px] font-bold">
+                      {duplicateExtraCount}
+                    </span>
+                  )}
+                </button>
+              )}
             </div>
           </motion.div>
         )}

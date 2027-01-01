@@ -1,5 +1,5 @@
 import { AnimatePresence, motion } from 'framer-motion';
-import { Download, FolderInput, RotateCcw, Star, Trash2, X } from 'lucide-react';
+import { Archive, Download, FolderInput, RotateCcw, Star, Trash2, X } from 'lucide-react';
 import type { DriveItem } from '../types/drive';
 import { useDriveStore } from '../store/useDriveStore';
 import { t } from '../lib/i18n';
@@ -21,6 +21,7 @@ export function BulkActionBar({ items, onRequestBatchMove }: BulkActionBarProps)
     batchRestore,
     batchPermanentDelete,
     downloadItem,
+    downloadItemsAsZip,
     showToast,
   } = useDriveStore();
 
@@ -101,6 +102,21 @@ export function BulkActionBar({ items, onRequestBatchMove }: BulkActionBarProps)
                     }
                   />
                 )}
+                <BarButton
+                  icon={<Archive className="w-4 h-4 text-indigo-300" />}
+                  label={t('action.downloadZip', locale)}
+                  onClick={() =>
+                    void run(async () => {
+                      const packaged = await downloadItemsAsZip(activeIds);
+                      showToast(
+                        packaged > 0
+                          ? t('zip.readyToast', locale, { count: packaged })
+                          : t('zip.emptyToast', locale),
+                      );
+                      clearSelection();
+                    })
+                  }
+                />
                 <BarButton
                   icon={<Trash2 className="w-4 h-4 text-rose-400" />}
                   label={t('action.trash', locale)}

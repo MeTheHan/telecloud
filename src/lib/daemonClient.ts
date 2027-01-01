@@ -43,6 +43,11 @@ export function isTauriDesktop(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
 
+export function getDaemonStreamUrl(itemId: string): string | null {
+  if (!cachedDaemonToken) return null;
+  return `${DAEMON_BASE}/_telecloud/stream/${encodeURIComponent(itemId)}?token=${encodeURIComponent(cachedDaemonToken)}`;
+}
+
 async function daemonFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const tokenHeaders: Record<string, string> = cachedDaemonToken
     ? { 'X-TeleCloud-Token': cachedDaemonToken }

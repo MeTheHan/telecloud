@@ -2,6 +2,8 @@ import { useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   Clock,
+  CopyCheck,
+  FilePlus2,
   Folder,
   FolderPlus,
   FolderUp,
@@ -11,6 +13,7 @@ import {
   Moon,
   Search,
   Settings,
+  ShieldCheck,
   Sun,
   Upload,
   X,
@@ -25,6 +28,9 @@ type PaletteFilter = 'all' | 'image' | 'video' | 'doc' | 'folder';
 
 interface CommandPaletteProps {
   onOpenSettings: () => void;
+  onNewNote?: () => void;
+  onOpenDuplicates?: () => void;
+  onOpenShareImport?: () => void;
 }
 
 interface PaletteEntry {
@@ -36,7 +42,12 @@ interface PaletteEntry {
   run: () => void;
 }
 
-export function CommandPalette({ onOpenSettings }: CommandPaletteProps) {
+export function CommandPalette({
+  onOpenSettings,
+  onNewNote,
+  onOpenDuplicates,
+  onOpenShareImport,
+}: CommandPaletteProps) {
   const {
     locale,
     theme,
@@ -159,6 +170,48 @@ export function CommandPalette({ onOpenSettings }: CommandPaletteProps) {
           icon: <FolderPlus className="w-4 h-4 text-emerald-400" />,
           run: () => dispatchQuickAction('new-folder'),
         },
+        ...(onNewNote
+          ? [
+              {
+                id: 'act:new-note',
+                kind: 'action' as const,
+                label: t('palette.newNote', locale),
+                icon: <FilePlus2 className="w-4 h-4 text-amber-400" />,
+                run: () => {
+                  setCommandPaletteOpen(false);
+                  onNewNote();
+                },
+              },
+            ]
+          : []),
+        ...(onOpenDuplicates
+          ? [
+              {
+                id: 'act:duplicates',
+                kind: 'action' as const,
+                label: t('palette.findDuplicates', locale),
+                icon: <CopyCheck className="w-4 h-4 text-sky-400" />,
+                run: () => {
+                  setCommandPaletteOpen(false);
+                  onOpenDuplicates();
+                },
+              },
+            ]
+          : []),
+        ...(onOpenShareImport
+          ? [
+              {
+                id: 'act:share-import',
+                kind: 'action' as const,
+                label: t('palette.openSharePkg', locale),
+                icon: <ShieldCheck className="w-4 h-4 text-emerald-400" />,
+                run: () => {
+                  setCommandPaletteOpen(false);
+                  onOpenShareImport();
+                },
+              },
+            ]
+          : []),
         {
           id: 'act:media',
           kind: 'action',
@@ -245,6 +298,9 @@ export function CommandPalette({ onOpenSettings }: CommandPaletteProps) {
     setTheme,
     setLocale,
     onOpenSettings,
+    onNewNote,
+    onOpenDuplicates,
+    onOpenShareImport,
   ]);
 
   useEffect(() => {

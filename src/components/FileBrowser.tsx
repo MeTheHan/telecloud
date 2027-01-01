@@ -6,6 +6,7 @@ import {
   ArrowUpDown,
   Check,
   ChevronRight,
+  FilePlus2,
   Folder,
   FolderPlus,
   FolderUp,
@@ -16,6 +17,7 @@ import {
   MoreHorizontal,
   Plus,
   Star,
+  Tag,
   Trash2,
   Upload,
   X,
@@ -23,6 +25,7 @@ import {
 import type { DriveItem, SortField } from '../types/drive';
 import { useDriveStore } from '../store/useDriveStore';
 import { getBreadcrumbs, searchItems } from '../lib/indexSync';
+import { getTagDisplay } from '../lib/tags';
 import {
   extractFilesFromDataTransfer,
   extractFilesFromFileList,
@@ -41,13 +44,19 @@ import { FileCard, formatBytes, formatRelativeDate, ItemTypeIcon } from './FileC
 import { ContextMenu } from './ContextMenu';
 import { BulkActionBar } from './BulkActionBar';
 
-export function FileBrowser() {
+interface FileBrowserProps {
+  onNewNote?: () => void;
+  onShareEncrypted?: (item: DriveItem) => void;
+}
+
+export function FileBrowser({ onNewNote, onShareEncrypted }: FileBrowserProps = {}) {
   const {
     locale,
     index,
     currentFolderId,
     activeSection,
     searchQuery,
+    activeTagFilter,
     viewMode,
     sortBy,
     sortDir,
@@ -55,6 +64,7 @@ export function FileBrowser() {
     vaultKey,
     vaultMetaMap,
     setCurrentFolderId,
+    setActiveTagFilter,
     setViewMode,
     setSort,
     toggleSelectItem,
@@ -95,6 +105,19 @@ export function FileBrowser() {
 
   const getDisplayName = (item: DriveItem) => vaultMetaMap[item.id]?.name ?? item.name;
   const getDisplayMime = (item: DriveItem) => vaultMetaMap[item.id]?.mimeType ?? item.mimeType;
+  const getDisplayTags = (item: DriveItem) => vaultMetaMap[item.id]?.tags ?? item.tags ?? [];
+
+  const availableTags = useMemo(() => {
+    const set = new Set<string>();
+    for (const item of index.items) {
+      if (item.trashedAt !== null) continue;
+      if (item.isVault && !vaultKey) continue;
+      for (const tid of vaultMetaMap[item.id]?.tags ?? item.tags ?? []) {
+        set.add(tid);
+      }
+    }
+    return Array.from(set);
+  }, [index.items, vaultKey, vaultMetaMap]);
 
   const resolvedNameMap = useMemo(
     () =>
@@ -124,6 +147,10 @@ export function FileBrowser() {
       );
     }
 
+    if (activeTagFilter) {
+      list = list.filter((i) => getDisplayTags(i).includes(activeTagFilter));
+    }
+
     const dir = sortDir === 'asc' ? 1 : -1;
     return [...list].sort((a, b) => {
       // Keep folders grouped first when sorting by name
@@ -147,6 +174,7 @@ export function FileBrowser() {
     resolvedNameMap,
     activeSection,
     currentFolderId,
+    activeTagFilter,
     sortBy,
     sortDir,
     vaultMetaMap,
@@ -158,17 +186,18 @@ export function FileBrowser() {
     setFocusedIndex(-1);
   }, [activeSection, currentFolderId, searchQuery]);
 
-  // Listen for Ctrl+K CommandPalette quick actions (Upload Files, Upload Folder, New Folder)
+  // Listen for Ctrl+K CommandPalette quick actions (Upload Files, Upload Folder, New Folder, New Note)
   useEffect(() => {
     const onQuickAction = (e: Event) => {
       const detail = (e as CustomEvent<string>).detail;
       if (detail === 'upload-files') fileInputRef.current?.click();
       else if (detail === 'upload-folder') folderInputRef.current?.click();
       else if (detail === 'new-folder') setFolderModalOpen(true);
+      else if (detail === 'new-note') onNewNote?.();
     };
     window.addEventListener('telecloud:quick-action', onQuickAction);
     return () => window.removeEventListener('telecloud:quick-action', onQuickAction);
-  }, []);
+  }, [onNewNote]);
 
   // Keyboard navigation & shortcuts: Arrow keys, Enter, Delete, Ctrl+A, Escape
   useEffect(() => {
@@ -584,9 +613,20 @@ export function FileBrowser() {
             </motion.button>
           )}
 
-          {/* Desktop Upload & New Folder (hidden on mobile where unified + FAB lives) */}
+          {/* Desktop Upload, New Note & New Folder (hidden on mobile where unified + FAB lives) */}
           {canUploadHere && (
             <div className="hidden md:flex items-center gap-1.5">
+              {onNewNote && (
+                <motion.button
+                  type="button"
+                  whileTap={{ scale: 0.95 }}
+                  onClick={onNewNote}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-200/80 dark:bg-white/10 hover:bg-slate-200 dark:hover:bg-white/15 text-xs font-semibold transition-colors cursor-pointer"
+                >
+                  <FilePlus2 className="w-4 h-4 text-sky-500" />
+                  <span>{t('note.newButton', locale)}</span>
+                </motion.button>
+              )}
               <motion.button
                 type="button"
                 whileTap={{ scale: 0.95 }}
@@ -684,6 +724,43 @@ export function FileBrowser() {
           </div>
         </div>
       </div>
+
+      {/* Color Tag Filter Bar (visible whenever tags exist or a tag filter is active) */}
+      {(availableTags.length > 0 || activeTagFilter) && activeSection !== 'trash' && (
+        <div className="flex items-center gap-1.5 px-4 md:px-6 py-2 border-b border-slate-200/60 dark:border-white/5 overflow-x-auto">
+          <Tag className="w-3.5 h-3.5 text-slate-400 shrink-0 mr-0.5" />
+          <button
+            type="button"
+            onClick={() => setActiveTagFilter(null)}
+            className={`px-2.5 py-1 rounded-xl text-[11px] font-semibold transition-colors cursor-pointer shrink-0 ${
+              activeTagFilter === null
+                ? 'bg-sky-500/15 text-sky-600 dark:text-sky-300 border border-sky-500/30'
+                : 'text-slate-500 dark:text-slate-400 hover:bg-slate-200/60 dark:hover:bg-white/5'
+            }`}
+          >
+            {t('tags.all', locale)}
+          </button>
+          {availableTags.map((tid) => {
+            const td = getTagDisplay(tid, locale);
+            const active = activeTagFilter === tid;
+            return (
+              <button
+                key={tid}
+                type="button"
+                onClick={() => setActiveTagFilter(active ? null : tid)}
+                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-[11px] font-semibold border transition-all cursor-pointer shrink-0 ${
+                  active
+                    ? td.pill
+                    : 'border-slate-200/70 dark:border-white/10 text-slate-600 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-white/5'
+                }`}
+              >
+                <span className={`w-2 h-2 rounded-full ${td.dot}`} />
+                <span>{td.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {/* Honest Trash Info Banner */}
       {activeSection === 'trash' && (
@@ -964,6 +1041,18 @@ export function FileBrowser() {
                           {item.starred && (
                             <Star className="w-3.5 h-3.5 text-amber-400 fill-amber-400 shrink-0" />
                           )}
+                          {getDisplayTags(item)
+                            .slice(0, 3)
+                            .map((tid) => {
+                              const td = getTagDisplay(tid, locale);
+                              return (
+                                <span
+                                  key={tid}
+                                  title={td.label}
+                                  className={`w-2 h-2 rounded-full shrink-0 ${td.dot}`}
+                                />
+                              );
+                            })}
                         </div>
                         <div className="sm:hidden text-[11px] text-slate-500 dark:text-slate-400 truncate">
                           {item.type === 'folder'
@@ -1011,6 +1100,23 @@ export function FileBrowser() {
           <AnimatePresence>
             {fabOpen && (
               <>
+                {onNewNote && (
+                  <motion.button
+                    type="button"
+                    initial={{ opacity: 0, y: 12, scale: 0.9 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={{ opacity: 0, y: 8, scale: 0.9 }}
+                    transition={TG_SPRING}
+                    onClick={() => {
+                      setFabOpen(false);
+                      onNewNote();
+                    }}
+                    className="flex items-center gap-2 px-4 py-2.5 min-h-[44px] rounded-2xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-white/15 shadow-xl text-xs font-semibold text-slate-900 dark:text-white cursor-pointer"
+                  >
+                    <FilePlus2 className="w-4 h-4 text-amber-500" />
+                    <span>{t('note.newButton', locale)}</span>
+                  </motion.button>
+                )}
                 <motion.button
                   type="button"
                   initial={{ opacity: 0, y: 12, scale: 0.9 }}
@@ -1088,6 +1194,7 @@ export function FileBrowser() {
         }}
         onMove={(item) => setMovingIds([item.id])}
         onOpenFolder={(folderId) => setCurrentFolderId(folderId)}
+        onShareEncrypted={onShareEncrypted}
       />
 
       {/* Multi-select Floating Bulk Action Bar */}

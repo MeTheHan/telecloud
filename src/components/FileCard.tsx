@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import type { DriveItem, Locale } from '../types/drive';
 import { useDriveStore } from '../store/useDriveStore';
+import { getTagDisplay } from '../lib/tags';
 import { t } from '../lib/i18n';
 import { TELECLOUD_DRAG_MIME } from '../lib/folderUpload';
 import { useItemThumbnail } from '../lib/thumbnails';
@@ -114,7 +115,9 @@ export function FileCard({
 }: FileCardProps) {
   const locale = useDriveStore((s) => s.locale);
   const fetchItemBytes = useDriveStore((s) => s.fetchItemBytes);
+  const vaultMetaMap = useDriveStore((s) => s.vaultMetaMap);
   const [isDropTarget, setIsDropTarget] = useState(false);
+  const itemTags = vaultMetaMap[item.id]?.tags ?? item.tags ?? [];
   const { url: thumbUrl, loading: thumbLoading, ref: thumbRef } = useItemThumbnail(
     item,
     mime,
@@ -274,13 +277,29 @@ export function FileCard({
         </div>
       </div>
 
-      {/* Clean 2-line metadata footer */}
+      {/* Clean 2-line metadata footer + subtle tag pills */}
       <div className="px-3 py-2.5 min-w-0">
         <div className="font-semibold text-[13px] text-slate-900 dark:text-slate-100 truncate">
           {displayName}
         </div>
-        <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
-          {subtitle}
+        <div className="flex items-center justify-between gap-2 mt-0.5">
+          <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+            {subtitle}
+          </div>
+          {itemTags.length > 0 && (
+            <div className="flex items-center gap-1 shrink-0">
+              {itemTags.slice(0, 3).map((tid) => {
+                const td = getTagDisplay(tid, locale);
+                return (
+                  <span
+                    key={tid}
+                    title={td.label}
+                    className={`w-2 h-2 rounded-full ${td.dot}`}
+                  />
+                );
+              })}
+            </div>
+          )}
         </div>
       </div>
       </motion.div>
