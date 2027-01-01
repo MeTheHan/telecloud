@@ -1,0 +1,44 @@
+name: Bug Report
+description: Report a bug in TeleCloud Web/Mobile PWA or Virtual T: Drive
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! **Never paste your Telegram `api_hash`, session tokens, phone number, or Vault password.**
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Affected Surface
+      options:
+        - Web / Desktop Browser
+        - Mobile PWA (iOS Safari)
+        - Mobile PWA (Android Chrome)
+        - Virtual Drive (T:) Daemon (Windows)
+        - Virtual Drive Daemon (macOS / Linux)
+        - Tauri 2 Desktop App
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Open ...
+        2. Click ...
+        3. Observe ...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Browser Console / Daemon Logs (Optional)
+      render: shell

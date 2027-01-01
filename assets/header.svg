@@ -1,0 +1,110 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 280" width="1200" height="280" role="img" aria-label="TeleCloud — Unlimited Private Cloud &amp; Virtual T: Drive">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#070d1a"/>
+      <stop offset="50%" stop-color="#0b1529"/>
+      <stop offset="100%" stop-color="#0f172a"/>
+    </linearGradient>
+    <radialGradient id="glow1" cx="22%" cy="30%" r="55%">
+      <stop offset="0%" stop-color="#0ea5e9" stop-opacity="0.32"/>
+      <stop offset="100%" stop-color="#0ea5e9" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow2" cx="80%" cy="75%" r="55%">
+      <stop offset="0%" stop-color="#6366f1" stop-opacity="0.30"/>
+      <stop offset="100%" stop-color="#6366f1" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="iconGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="55%" stop-color="#2563eb"/>
+      <stop offset="100%" stop-color="#6366f1"/>
+    </linearGradient>
+    <linearGradient id="titleGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="65%" stop-color="#e0f2fe"/>
+      <stop offset="100%" stop-color="#93c5fd"/>
+    </linearGradient>
+    <linearGradient id="beam" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0"/>
+      <stop offset="50%" stop-color="#38bdf8" stop-opacity="0.65"/>
+      <stop offset="100%" stop-color="#818cf8" stop-opacity="0"/>
+    </linearGradient>
+    <pattern id="grid" width="36" height="36" patternUnits="userSpaceOnUse">
+      <path d="M 36 0 L 0 0 0 36" fill="none" stroke="#94a3b8" stroke-opacity="0.06" stroke-width="1"/>
+    </pattern>
+    <style>
+      .float-slow { animation: floatY 6s ease-in-out infinite; }
+      .pulse-glow { animation: pulse 5s ease-in-out infinite; }
+      .scan-line { animation: scan 7s ease-in-out infinite; }
+      @keyframes floatY {
+        0%, 100% { transform: translateY(0px); }
+        50% { transform: translateY(-5px); }
+      }
+      @keyframes pulse {
+        0%, 100% { opacity: 0.75; }
+        50% { opacity: 1; }
+      }
+      @keyframes scan {
+        0% { transform: translateX(-340px); opacity: 0; }
+        25% { opacity: 0.9; }
+        75% { opacity: 0.9; }
+        100% { transform: translateX(340px); opacity: 0; }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .float-slow, .pulse-glow, .scan-line { animation: none; }
+      }
+    </style>
+  </defs>
+
+  <!-- Base rounded card -->
+  <rect width="1200" height="280" rx="24" fill="url(#bg)"/>
+  <rect width="1200" height="280" rx="24" fill="url(#grid)"/>
+  <rect class="pulse-glow" width="1200" height="280" rx="24" fill="url(#glow1)"/>
+  <rect class="pulse-glow" width="1200" height="280" rx="24" fill="url(#glow2)"/>
+  <rect x="0.75" y="0.75" width="1198.5" height="278.5" rx="23.5" fill="none" stroke="#ffffff" stroke-opacity="0.10" stroke-width="1.5"/>
+
+  <!-- Subtle animated horizon beam -->
+  <g class="scan-line">
+    <rect x="350" y="276" width="500" height="2.5" rx="1.25" fill="url(#beam)"/>
+  </g>
+
+  <!-- Emblem + Title Group -->
+  <g transform="translate(600, 128)" text-anchor="middle">
+    <!-- Floating glassmorphic icon -->
+    <g class="float-slow" transform="translate(-44, -92)">
+      <rect width="88" height="88" rx="24" fill="url(#iconGrad)"/>
+      <rect x="1" y="1" width="86" height="86" rx="23" fill="none" stroke="#ffffff" stroke-opacity="0.35" stroke-width="1.5"/>
+      <!-- Frosted Cloud -->
+      <path d="M62 49a13 13 0 0 0-24.5-5.5A10.5 10.5 0 0 0 26 54c0 5.8 4.7 10.5 10.5 10.5h24A10.5 10.5 0 0 0 62 49z" fill="#ffffff" fill-opacity="0.92"/>
+      <!-- Paper plane accent -->
+      <path d="M34 52.5l22-8.5-7 20-5.5-7.2L34 52.5z" fill="#1d4ed8"/>
+    </g>
+
+    <!-- Brand Title -->
+    <text y="38" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="54" font-weight="800" letter-spacing="-1.4" fill="url(#titleGrad)">TeleCloud</text>
+
+    <!-- Tagline -->
+    <text y="74" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="19" font-weight="500" fill="#94a3b8" letter-spacing="0.2">
+      Unlimited Private Cloud &amp; Virtual T: Drive Powered by Your Telegram Account
+    </text>
+
+    <!-- Feature Pills -->
+    <g transform="translate(0, 108)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="12.5" font-weight="600">
+      <g transform="translate(-285, 0)">
+        <rect x="-78" y="-14" width="156" height="28" rx="14" fill="#0ea5e9" fill-opacity="0.14" stroke="#38bdf8" stroke-opacity="0.35"/>
+        <text y="4" fill="#7dd3fc">$0 Server Cost</text>
+      </g>
+      <g transform="translate(-95, 0)">
+        <rect x="-86" y="-14" width="172" height="28" rx="14" fill="#6366f1" fill-opacity="0.16" stroke="#818cf8" stroke-opacity="0.35"/>
+        <text y="4" fill="#c7d2fe">AES-256-GCM Vault</text>
+      </g>
+      <g transform="translate(98, 0)">
+        <rect x="-82" y="-14" width="164" height="28" rx="14" fill="#10b981" fill-opacity="0.14" stroke="#34d399" stroke-opacity="0.35"/>
+        <text y="4" fill="#6ee7b7">Real T: Virtual Drive</text>
+      </g>
+      <g transform="translate(285, 0)">
+        <rect x="-78" y="-14" width="156" height="28" rx="14" fill="#f59e0b" fill-opacity="0.13" stroke="#fbbf24" stroke-opacity="0.35"/>
+        <text y="4" fill="#fde68a">Web &amp; Mobile PWA</text>
+      </g>
+    </g>
+  </g>
+</svg>

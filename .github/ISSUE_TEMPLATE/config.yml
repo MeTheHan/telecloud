@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Launch Live TeleCloud PWA
+    url: https://telecloud-sigma.vercel.app
+    about: Try TeleCloud directly in your browser or mobile device
+  - name: Report a Security Vulnerability
+    url: https://github.com/MeTheHan/telecloud/security/advisories/new
+    about: Privately disclose security issues instead of opening a public issue
