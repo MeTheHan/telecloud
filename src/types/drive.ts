@@ -1,6 +1,9 @@
 export type Locale = 'tr' | 'en';
 export type ThemeMode = 'light' | 'dark';
-export type DriveSection = 'files' | 'starred' | 'vault' | 'trash' | 'vdrive';
+export type DriveSection = 'files' | 'recent' | 'media' | 'starred' | 'vault' | 'trash' | 'vdrive';
+export type SortField = 'name' | 'updatedAt' | 'size' | 'type';
+export type SortDirection = 'asc' | 'desc';
+export type MediaFilter = 'all' | 'image' | 'video';
 
 export interface DriveChunk {
   messageId: number;
