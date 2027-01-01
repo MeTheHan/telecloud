@@ -192,7 +192,7 @@ export function FileCard({
             onSelect(e);
           }}
           aria-label={selected ? t('action.deselect', locale) : t('action.select', locale)}
-          className={`absolute top-1.5 left-1.5 w-10 h-10 sm:w-8 sm:h-8 flex items-center justify-center rounded-xl transition-opacity cursor-pointer ${
+          className={`absolute top-1 left-1 min-w-[44px] min-h-[44px] sm:min-w-[32px] sm:min-h-[32px] flex items-center justify-center rounded-xl transition-opacity cursor-pointer ${
             selected || selectionMode
               ? 'opacity-100'
               : 'opacity-0 group-hover:opacity-100 focus:opacity-100'

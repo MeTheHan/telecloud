@@ -142,11 +142,31 @@ export function FileBrowser() {
 
   const orderedIds = useMemo(() => visibleItems.map((i) => i.id), [visibleItems]);
 
-  // Keyboard shortcuts: Ctrl+A select all, Escape clear selection
+  // Keyboard shortcuts: Ctrl+A select all, Escape clear selection (gated on topmost overlay)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      const state = useDriveStore.getState();
+      const hasOverlay =
+        state.commandPaletteOpen ||
+        Boolean(state.previewItemId) ||
+        Boolean(state.detailsItemId) ||
+        Boolean(menuState) ||
+        folderModalOpen ||
+        Boolean(renamingId) ||
+        Boolean(movingIds) ||
+        emptyTrashConfirmOpen;
+      if (hasOverlay) return;
+
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
         if (orderedIds.length > 0) {
           e.preventDefault();
@@ -158,7 +178,17 @@ export function FileBrowser() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [orderedIds, selectedIds.length, selectAll, clearSelection]);
+  }, [
+    orderedIds,
+    selectedIds.length,
+    selectAll,
+    clearSelection,
+    menuState,
+    folderModalOpen,
+    renamingId,
+    movingIds,
+    emptyTrashConfirmOpen,
+  ]);
 
   if (activeSection === 'vault' && !vaultKey) {
     return <VaultGate />;
@@ -438,7 +468,7 @@ export function FileBrowser() {
               aria-label={t('sort.label', locale)}
               value={sortBy}
               onChange={(e) => setSort(e.target.value as SortField, sortDir)}
-              className="bg-transparent text-xs font-medium text-slate-700 dark:text-slate-200 pl-2.5 pr-1 py-2 sm:py-1.5 min-h-[40px] sm:min-h-[32px] outline-none cursor-pointer"
+              className="bg-transparent text-xs font-medium text-slate-700 dark:text-slate-200 pl-2.5 pr-1 py-2 sm:py-1.5 min-h-[44px] sm:min-h-[32px] outline-none cursor-pointer"
             >
               {sortOptions.map((o) => (
                 <option key={o.field} value={o.field} className="bg-white dark:bg-slate-900">
@@ -450,7 +480,7 @@ export function FileBrowser() {
               type="button"
               onClick={() => setSort(sortBy)}
               aria-label="Toggle sort direction"
-              className="px-2 py-2 sm:py-1.5 min-w-[36px] min-h-[40px] sm:min-h-[32px] flex items-center justify-center hover:bg-slate-300/60 dark:hover:bg-white/10 cursor-pointer"
+              className="px-2 py-2 sm:py-1.5 min-w-[44px] min-h-[44px] sm:min-w-[32px] sm:min-h-[32px] flex items-center justify-center hover:bg-slate-300/60 dark:hover:bg-white/10 cursor-pointer"
             >
               <SortArrow field={sortBy} />
             </button>
@@ -461,7 +491,7 @@ export function FileBrowser() {
             <button
               type="button"
               onClick={() => setViewMode('grid')}
-              className={`relative z-10 p-2 sm:p-1.5 min-w-[40px] min-h-[40px] sm:min-w-[30px] sm:min-h-[30px] flex items-center justify-center rounded-lg cursor-pointer transition-colors ${
+              className={`relative z-10 p-2 sm:p-1.5 min-w-[44px] min-h-[44px] sm:min-w-[30px] sm:min-h-[30px] flex items-center justify-center rounded-lg cursor-pointer transition-colors ${
                 viewMode === 'grid'
                   ? 'text-sky-600 dark:text-sky-300'
                   : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
@@ -480,7 +510,7 @@ export function FileBrowser() {
             <button
               type="button"
               onClick={() => setViewMode('list')}
-              className={`relative z-10 p-2 sm:p-1.5 min-w-[40px] min-h-[40px] sm:min-w-[30px] sm:min-h-[30px] flex items-center justify-center rounded-lg cursor-pointer transition-colors ${
+              className={`relative z-10 p-2 sm:p-1.5 min-w-[44px] min-h-[44px] sm:min-w-[30px] sm:min-h-[30px] flex items-center justify-center rounded-lg cursor-pointer transition-colors ${
                 viewMode === 'list'
                   ? 'text-sky-600 dark:text-sky-300'
                   : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
@@ -718,7 +748,7 @@ export function FileBrowser() {
                         handleItemSelect(item.id, e);
                       }}
                       aria-label={isSelected ? t('action.deselect', locale) : t('action.select', locale)}
-                      className="min-w-[36px] min-h-[36px] sm:min-w-[28px] sm:min-h-[28px] flex items-center justify-center cursor-pointer"
+                      className="min-w-[44px] min-h-[44px] sm:min-w-[28px] sm:min-h-[28px] flex items-center justify-center cursor-pointer"
                     >
                       <span
                         className={`w-4 h-4 rounded border flex items-center justify-center ${

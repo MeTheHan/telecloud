@@ -38,7 +38,7 @@ export function TransferDrawer() {
           animate={{ opacity: 1, y: 0, scale: 1 }}
           exit={{ opacity: 0, y: 24, scale: 0.94 }}
           transition={TG_SPRING}
-          className="fixed bottom-24 md:bottom-5 right-3 sm:right-5 z-40 w-[calc(100vw-1.5rem)] max-w-sm rounded-3xl tg-glass border border-slate-200/80 dark:border-white/10 shadow-2xl overflow-hidden"
+          className="fixed bottom-[152px] md:bottom-5 right-3 sm:right-5 z-40 w-[calc(100vw-1.5rem)] max-w-sm rounded-3xl tg-glass border border-slate-200/80 dark:border-white/10 shadow-2xl overflow-hidden"
         >
           <div className="flex items-center justify-between px-4 py-3 border-b border-slate-200/60 dark:border-white/10">
             <button

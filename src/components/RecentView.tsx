@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { motion } from 'framer-motion';
-import { Clock, MoreHorizontal, Star } from 'lucide-react';
+import { Clock, Folder, MoreHorizontal, Star } from 'lucide-react';
 import type { DriveItem } from '../types/drive';
 import { useDriveStore } from '../store/useDriveStore';
 import { t } from '../lib/i18n';
@@ -87,6 +87,7 @@ export function RecentView() {
     setSection,
     setCurrentFolderId,
     renameItem,
+    moveItem,
     showToast,
   } = useDriveStore();
 
@@ -96,6 +97,7 @@ export function RecentView() {
   } | null>(null);
   const [renaming, setRenaming] = useState<DriveItem | null>(null);
   const [renameVal, setRenameVal] = useState('');
+  const [moving, setMoving] = useState<DriveItem | null>(null);
 
   const recentFiles = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -190,20 +192,80 @@ export function RecentView() {
       <ContextMenu
         item={menuState?.item ?? null}
         position={menuState?.pos ?? null}
+        showSelect={false}
         onClose={() => setMenuState(null)}
         onRename={(item) => {
           setRenaming(item);
           setRenameVal(item.name);
         }}
-        onMove={() => {
-          setSection('files');
-          setCurrentFolderId('root');
-        }}
+        onMove={(item) => setMoving(item)}
         onOpenFolder={(id) => {
           setSection('files');
           setCurrentFolderId(id);
         }}
       />
+
+      {moving && (
+        <div
+          onClick={() => setMoving(null)}
+          className="fixed inset-0 z-50 bg-black/55 backdrop-blur-md flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 p-5 space-y-3 shadow-2xl"
+          >
+            <h3 className="font-bold text-base">
+              {t('action.move', locale)}: {moving.name}
+            </h3>
+            <div className="space-y-1 max-h-60 overflow-y-auto">
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await moveItem(moving.id, 'root');
+                    setMoving(null);
+                  } catch (err) {
+                    showToast(err instanceof Error ? err.message : String(err));
+                  }
+                }}
+                className="w-full flex items-center gap-2 px-3 py-2.5 min-h-[44px] rounded-xl hover:bg-slate-100 dark:hover:bg-white/10 text-sm cursor-pointer"
+              >
+                <Folder className="w-4 h-4 text-sky-500" />
+                <span>{t('drive.root', locale)}</span>
+              </button>
+              {index.items
+                .filter((f) => f.type === 'folder' && f.trashedAt === null && !f.isVault)
+                .map((folder) => (
+                  <button
+                    key={folder.id}
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        await moveItem(moving.id, folder.id);
+                        setMoving(null);
+                      } catch (err) {
+                        showToast(err instanceof Error ? err.message : String(err));
+                      }
+                    }}
+                    className="w-full flex items-center gap-2 px-3 py-2.5 min-h-[44px] rounded-xl hover:bg-slate-100 dark:hover:bg-white/10 text-sm cursor-pointer"
+                  >
+                    <Folder className="w-4 h-4 text-sky-500" />
+                    <span className="truncate">{folder.name}</span>
+                  </button>
+                ))}
+            </div>
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setMoving(null)}
+                className="px-3.5 py-2 rounded-xl text-sm text-slate-500 hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer"
+              >
+                {t('drive.cancel', locale)}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {renaming && (
         <div

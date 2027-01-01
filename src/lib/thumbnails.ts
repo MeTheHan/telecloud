@@ -13,7 +13,10 @@ interface CacheEntry {
 }
 
 const ramCache = new Map<string, CacheEntry>();
-const inFlight = new Map<string, Promise<string | null>>();
+const inFlight = new Map<string, { promise: Promise<string | null>; isVault: boolean }>();
+
+let vaultEpoch = 0;
+let sessionEpoch = 0;
 
 let activeFetches = 0;
 const pendingQueue: Array<() => void> = [];
@@ -66,15 +69,23 @@ function putRamCache(key: string, entry: CacheEntry): void {
 }
 
 export function clearVaultThumbnails(): void {
+  vaultEpoch++;
   for (const [key, entry] of ramCache.entries()) {
     if (entry.isVault) {
       URL.revokeObjectURL(entry.url);
       ramCache.delete(key);
     }
   }
+  for (const [key, inflight] of inFlight.entries()) {
+    if (inflight.isVault) {
+      inFlight.delete(key);
+    }
+  }
 }
 
 export function clearAllThumbnails(): void {
+  vaultEpoch++;
+  sessionEpoch++;
   for (const entry of ramCache.values()) {
     URL.revokeObjectURL(entry.url);
   }
@@ -138,15 +149,22 @@ export async function getOrLoadThumbnail(opts: {
     return cached.url;
   }
 
-  const existingPromise = inFlight.get(key);
-  if (existingPromise) return existingPromise;
+  const existingInflight = inFlight.get(key);
+  if (existingInflight) return existingInflight.promise;
 
-  const task = (async () => {
+  const capturedVaultEpoch = vaultEpoch;
+  const capturedSessionEpoch = sessionEpoch;
+  const isStale = () =>
+    capturedSessionEpoch !== sessionEpoch || (item.isVault && capturedVaultEpoch !== vaultEpoch);
+
+  let task!: Promise<string | null>;
+  task = (async () => {
     try {
       // Non-Vault items may read persisted thumbnail from IndexedDB
       if (!item.isVault) {
         try {
           const fromDb = await loadThumbnail(key);
+          if (isStale()) return null;
           if (fromDb) {
             const url = URL.createObjectURL(fromDb);
             putRamCache(key, { url, isVault: false });
@@ -160,15 +178,18 @@ export async function getOrLoadThumbnail(opts: {
       await acquireSlot();
       let bytes: Uint8Array;
       try {
+        if (isStale()) return null;
         bytes = await fetchBytes(item.id);
       } finally {
         releaseSlot();
       }
+      if (isStale()) return null;
 
       const copy = new Uint8Array(bytes.byteLength);
       copy.set(bytes);
       const rawBlob = new Blob([copy.buffer], { type: mime });
       const thumbBlob = await maybeDownscaleBlob(rawBlob, mime);
+      if (isStale()) return null;
 
       // Persist ONLY non-Vault thumbnails in IndexedDB
       if (!item.isVault) {
@@ -179,17 +200,21 @@ export async function getOrLoadThumbnail(opts: {
         }
       }
 
+      if (isStale()) return null;
       const url = URL.createObjectURL(thumbBlob);
       putRamCache(key, { url, isVault: item.isVault });
       return url;
     } catch {
       return null;
     } finally {
-      inFlight.delete(key);
+      const cur = inFlight.get(key);
+      if (cur && cur.promise === task) {
+        inFlight.delete(key);
+      }
     }
   })();
 
-  inFlight.set(key, task);
+  inFlight.set(key, { promise: task, isVault: item.isVault });
   return task;
 }
 

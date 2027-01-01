@@ -40,7 +40,8 @@ export function MediaPreviewModal() {
   const [zoom, setZoom] = useState(1);
   const [copied, setCopied] = useState(false);
 
-  const item = index.items.find((i) => i.id === previewItemId) ?? null;
+  const rawItem = index.items.find((i) => i.id === previewItemId) ?? null;
+  const item = rawItem && rawItem.isVault && !vaultKey ? null : rawItem;
   const resolvedName = item ? (vaultMetaMap[item.id]?.name ?? item.name) : '';
   const mime = item ? (vaultMetaMap[item.id]?.mimeType ?? item.mimeType) : '';
 
@@ -97,6 +98,18 @@ export function MediaPreviewModal() {
   useEffect(() => {
     if (!item) return;
     const onKeyDown = (e: KeyboardEvent) => {
+      const state = useDriveStore.getState();
+      if (state.commandPaletteOpen || state.detailsItemId) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
       if (e.key === 'Escape') setPreviewItemId(null);
       else if (e.key === 'ArrowLeft') goPrev();
       else if (e.key === 'ArrowRight') goNext();
@@ -109,6 +122,12 @@ export function MediaPreviewModal() {
   }, [item, setPreviewItemId, goPrev, goNext]);
 
   useEffect(() => {
+    // Always reset previous file state BEFORE early returns (unsupported files, Vault videos, close)
+    setError(null);
+    setTextContent(null);
+    setObjectUrl(null);
+    setLoading(false);
+
     if (!item) return;
     if (isVideo && (item.isVault || !isWebVideo)) {
       return;
@@ -120,9 +139,6 @@ export function MediaPreviewModal() {
     let cancelled = false;
     let createdUrl: string | null = null;
     setLoading(true);
-    setError(null);
-    setTextContent(null);
-    setObjectUrl(null);
 
     fetchItemBytes(item.id)
       .then((bytes) => {
@@ -247,7 +263,7 @@ export function MediaPreviewModal() {
                 type="button"
                 whileTap={{ scale: 0.92 }}
                 onClick={() => setDetailsItemId(item.id)}
-                className="p-2 min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl hover:bg-white/10 text-slate-300 hover:text-white cursor-pointer"
+                className="p-2 min-w-[44px] min-h-[44px] sm:min-w-[38px] sm:min-h-[38px] flex items-center justify-center rounded-xl hover:bg-white/10 text-slate-300 hover:text-white cursor-pointer"
                 aria-label={t('action.details', locale)}
                 title={t('action.details', locale)}
               >
@@ -258,7 +274,7 @@ export function MediaPreviewModal() {
                 type="button"
                 whileTap={{ scale: 0.94 }}
                 onClick={() => downloadItem(item.id)}
-                className="flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] rounded-xl bg-gradient-to-r from-sky-500 to-indigo-500 hover:from-sky-400 hover:to-indigo-400 text-xs font-semibold shadow-md shadow-sky-500/20 cursor-pointer"
+                className="flex items-center gap-1.5 px-3.5 py-2 min-h-[44px] sm:min-h-[38px] rounded-xl bg-gradient-to-r from-sky-500 to-indigo-500 hover:from-sky-400 hover:to-indigo-400 text-xs font-semibold shadow-md shadow-sky-500/20 cursor-pointer"
               >
                 <Download className="w-4 h-4" />
                 <span className="hidden sm:inline">{t('action.download', locale)}</span>
@@ -268,7 +284,7 @@ export function MediaPreviewModal() {
                 type="button"
                 whileTap={{ scale: 0.88 }}
                 onClick={() => setPreviewItemId(null)}
-                className="p-2 min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl hover:bg-white/10 cursor-pointer"
+                className="p-2 min-w-[44px] min-h-[44px] sm:min-w-[38px] sm:min-h-[38px] flex items-center justify-center rounded-xl hover:bg-white/10 cursor-pointer"
                 aria-label="Close preview"
               >
                 <X className="w-5 h-5" />

@@ -92,6 +92,7 @@ export function FileDetailsDrawer({ onRename, onMove }: FileDetailsDrawerProps) 
     locale,
     index,
     detailsItemId,
+    vaultKey,
     vaultMetaMap,
     setDetailsItemId,
     downloadItem,
@@ -100,12 +101,17 @@ export function FileDetailsDrawer({ onRename, onMove }: FileDetailsDrawerProps) 
     showToast,
   } = useDriveStore();
 
-  const item = detailsItemId ? (index.items.find((i) => i.id === detailsItemId) ?? null) : null;
+  const rawItem = detailsItemId ? (index.items.find((i) => i.id === detailsItemId) ?? null) : null;
+  const item = rawItem && rawItem.isVault && !vaultKey ? null : rawItem;
 
   useEffect(() => {
     if (!item) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setDetailsItemId(null);
+      if (useDriveStore.getState().commandPaletteOpen) return;
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setDetailsItemId(null);
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
@@ -163,7 +169,7 @@ export function FileDetailsDrawer({ onRename, onMove }: FileDetailsDrawerProps) 
                 whileTap={{ scale: 0.88 }}
                 onClick={() => setDetailsItemId(null)}
                 aria-label="Close"
-                className="p-2 min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer"
+                className="p-2 min-w-[44px] min-h-[44px] sm:min-w-[38px] sm:min-h-[38px] flex items-center justify-center rounded-xl hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </motion.button>

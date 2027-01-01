@@ -438,7 +438,7 @@ export const useDriveStore = create<DriveStoreState>((set, get) => {
     setSection: (activeSection) =>
       set({ activeSection, currentFolderId: 'root', selectedIds: [] }),
     setCurrentFolderId: (currentFolderId) => set({ currentFolderId, selectedIds: [] }),
-    setSearchQuery: (searchQuery) => set({ searchQuery }),
+    setSearchQuery: (searchQuery) => set({ searchQuery, selectedIds: [] }),
     setViewMode: (viewMode) => set({ viewMode }),
     setSort: (field, dir) =>
       set((s) => ({
@@ -661,6 +661,7 @@ export const useDriveStore = create<DriveStoreState>((set, get) => {
         detailsItemId: null,
         commandPaletteOpen: false,
         mediaFilter: 'all',
+        isSyncing: false,
         vaultKey: null,
         vaultMetaMap: {},
         transfers: [],
@@ -691,7 +692,18 @@ export const useDriveStore = create<DriveStoreState>((set, get) => {
 
     lockVault: () => {
       clearVaultThumbnails();
-      set({ vaultKey: null, vaultMetaMap: {} });
+      set((s) => {
+        const vaultIdSet = new Set(s.index.items.filter((i) => i.isVault).map((i) => i.id));
+        return {
+          vaultKey: null,
+          vaultMetaMap: {},
+          selectedIds: s.selectedIds.filter((id) => !vaultIdSet.has(id)),
+          detailsItemId:
+            s.detailsItemId && vaultIdSet.has(s.detailsItemId) ? null : s.detailsItemId,
+          previewItemId:
+            s.previewItemId && vaultIdSet.has(s.previewItemId) ? null : s.previewItemId,
+        };
+      });
     },
 
     createFolder: async (name) => {
@@ -802,30 +814,44 @@ export const useDriveStore = create<DriveStoreState>((set, get) => {
     trashItem: async (itemId) => {
       assertOnline();
       const nextIndex = trashItemInIndex(get().index, itemId);
-      set({ index: nextIndex });
+      set((s) => ({
+        index: nextIndex,
+        selectedIds: s.selectedIds.filter((x) => x !== itemId),
+      }));
       scheduleRemoteSync(nextIndex);
     },
 
     restoreItem: async (itemId) => {
       assertOnline();
       const nextIndex = restoreItemInIndex(get().index, itemId);
-      set({ index: nextIndex });
+      set((s) => ({
+        index: nextIndex,
+        selectedIds: s.selectedIds.filter((x) => x !== itemId),
+      }));
       scheduleRemoteSync(nextIndex);
     },
 
     permanentlyDeleteItem: async (itemId) => {
       assertOnline();
-      const { index: nextIndex, removedMessageIds } = permDeleteInIndex(get().index, itemId);
-      if (activeTransport && removedMessageIds.length > 0) {
-        await activeTransport.deleteMessages(removedMessageIds);
+      const preview = permDeleteInIndex(get().index, itemId);
+      if (activeTransport && preview.removedMessageIds.length > 0) {
+        await activeTransport.deleteMessages(preview.removedMessageIds);
       }
-      set((s) => ({
-        index: nextIndex,
-        selectedIds: s.selectedIds.filter((x) => x !== itemId),
-        detailsItemId: s.detailsItemId === itemId ? null : s.detailsItemId,
-        previewItemId: s.previewItemId === itemId ? null : s.previewItemId,
-      }));
-      scheduleRemoteSync(nextIndex, true);
+      let committedIndex = get().index;
+      set((s) => {
+        const { index: nextIndex } = permDeleteInIndex(s.index, itemId);
+        committedIndex = nextIndex;
+        const remainingIds = new Set(nextIndex.items.map((i) => i.id));
+        return {
+          index: nextIndex,
+          selectedIds: s.selectedIds.filter((x) => remainingIds.has(x)),
+          detailsItemId:
+            s.detailsItemId && !remainingIds.has(s.detailsItemId) ? null : s.detailsItemId,
+          previewItemId:
+            s.previewItemId && !remainingIds.has(s.previewItemId) ? null : s.previewItemId,
+        };
+      });
+      scheduleRemoteSync(committedIndex, true);
     },
 
     batchStar: async (ids, starred) => {
@@ -888,24 +914,34 @@ export const useDriveStore = create<DriveStoreState>((set, get) => {
     batchPermanentDelete: async (ids) => {
       assertOnline();
       if (ids.length === 0) return;
-      let nextIndex = get().index;
+      let probeIndex = get().index;
       const allMessageIds: number[] = [];
-      const idSet = new Set(ids);
       for (const id of ids) {
-        const res = permDeleteInIndex(nextIndex, id);
-        nextIndex = res.index;
+        const res = permDeleteInIndex(probeIndex, id);
+        probeIndex = res.index;
         allMessageIds.push(...res.removedMessageIds);
       }
       if (activeTransport && allMessageIds.length > 0) {
         await activeTransport.deleteMessages(allMessageIds);
       }
-      set((s) => ({
-        index: nextIndex,
-        selectedIds: [],
-        detailsItemId: s.detailsItemId && idSet.has(s.detailsItemId) ? null : s.detailsItemId,
-        previewItemId: s.previewItemId && idSet.has(s.previewItemId) ? null : s.previewItemId,
-      }));
-      scheduleRemoteSync(nextIndex, true);
+      let committedIndex = get().index;
+      set((s) => {
+        let nextIndex = s.index;
+        for (const id of ids) {
+          nextIndex = permDeleteInIndex(nextIndex, id).index;
+        }
+        committedIndex = nextIndex;
+        const remainingIds = new Set(nextIndex.items.map((i) => i.id));
+        return {
+          index: nextIndex,
+          selectedIds: [],
+          detailsItemId:
+            s.detailsItemId && !remainingIds.has(s.detailsItemId) ? null : s.detailsItemId,
+          previewItemId:
+            s.previewItemId && !remainingIds.has(s.previewItemId) ? null : s.previewItemId,
+        };
+      });
+      scheduleRemoteSync(committedIndex, true);
     },
 
     emptyTrash: async () => {
@@ -913,37 +949,51 @@ export const useDriveStore = create<DriveStoreState>((set, get) => {
       const { index, vaultKey } = get();
       const vaultUnlocked = Boolean(vaultKey);
       const allTrashed = index.items.filter((i) => i.trashedAt !== null);
-      const deletable = allTrashed.filter((i) => !i.isVault || vaultUnlocked);
-      const skippedLockedVaultCount = allTrashed.length - deletable.length;
+      const deletableIds = allTrashed
+        .filter((i) => !i.isVault || vaultUnlocked)
+        .map((i) => i.id);
+      const skippedLockedVaultCount = allTrashed.length - deletableIds.length;
 
-      if (deletable.length === 0) {
+      if (deletableIds.length === 0) {
         return { deletedCount: 0, skippedLockedVaultCount };
       }
 
-      let nextIndex = index;
+      let probeIndex = index;
       const allMessageIds: number[] = [];
-      const deletedSet = new Set<string>();
-      for (const item of deletable) {
-        if (!nextIndex.items.some((i) => i.id === item.id)) continue;
-        const res = permDeleteInIndex(nextIndex, item.id);
-        nextIndex = res.index;
+      for (const id of deletableIds) {
+        if (!probeIndex.items.some((i) => i.id === id)) continue;
+        const res = permDeleteInIndex(probeIndex, id);
+        probeIndex = res.index;
         allMessageIds.push(...res.removedMessageIds);
-        deletedSet.add(item.id);
       }
 
       if (activeTransport && allMessageIds.length > 0) {
         await activeTransport.deleteMessages(allMessageIds);
       }
-      set((s) => ({
-        index: nextIndex,
-        selectedIds: [],
-        detailsItemId:
-          s.detailsItemId && deletedSet.has(s.detailsItemId) ? null : s.detailsItemId,
-        previewItemId:
-          s.previewItemId && deletedSet.has(s.previewItemId) ? null : s.previewItemId,
-      }));
-      scheduleRemoteSync(nextIndex, true);
-      return { deletedCount: deletedSet.size, skippedLockedVaultCount };
+
+      let committedIndex = get().index;
+      let actualDeletedCount = 0;
+      set((s) => {
+        let nextIndex = s.index;
+        const beforeCount = nextIndex.items.length;
+        for (const id of deletableIds) {
+          if (!nextIndex.items.some((i) => i.id === id)) continue;
+          nextIndex = permDeleteInIndex(nextIndex, id).index;
+        }
+        actualDeletedCount = beforeCount - nextIndex.items.length;
+        committedIndex = nextIndex;
+        const remainingIds = new Set(nextIndex.items.map((i) => i.id));
+        return {
+          index: nextIndex,
+          selectedIds: [],
+          detailsItemId:
+            s.detailsItemId && !remainingIds.has(s.detailsItemId) ? null : s.detailsItemId,
+          previewItemId:
+            s.previewItemId && !remainingIds.has(s.previewItemId) ? null : s.previewItemId,
+        };
+      });
+      scheduleRemoteSync(committedIndex, true);
+      return { deletedCount: actualDeletedCount, skippedLockedVaultCount };
     },
 
     uploadFiles: async (files) => {

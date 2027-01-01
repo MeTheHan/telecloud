@@ -87,7 +87,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
                 type="button"
                 whileTap={{ scale: 0.88 }}
                 onClick={onClose}
-                className="p-2 min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer"
+                className="p-2 min-w-[44px] min-h-[44px] sm:min-w-[38px] sm:min-h-[38px] flex items-center justify-center rounded-xl hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer"
                 aria-label="Close"
               >
                 <X className="w-5 h-5" />

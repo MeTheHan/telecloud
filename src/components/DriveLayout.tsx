@@ -3,6 +3,7 @@ import { AnimatePresence, motion } from 'framer-motion';
 import {
   Clock,
   Download,
+  Folder,
   HardDrive,
   Image as ImageIcon,
   Laptop,
@@ -16,12 +17,12 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
-import type { DriveSection } from '../types/drive';
+import type { DriveItem, DriveSection } from '../types/drive';
 import { useDriveStore } from '../store/useDriveStore';
 import { usePwaInstall } from '../hooks/usePwaInstall';
 import { fetchDaemonStatus, isTauriDesktop } from '../lib/daemonClient';
 import { t } from '../lib/i18n';
-import { backdropVariants, sheetVariants, TG_SPRING, TG_SPRING_SOFT } from '../lib/motion';
+import { backdropVariants, modalVariants, sheetVariants, TG_SPRING, TG_SPRING_SOFT } from '../lib/motion';
 import { FileBrowser } from './FileBrowser';
 import { MediaGalleryView } from './MediaGalleryView';
 import { RecentView } from './RecentView';
@@ -45,6 +46,8 @@ export function DriveLayout() {
     locale,
     mode,
     user,
+    index,
+    vaultMetaMap,
     activeSection,
     searchQuery,
     isOnline,
@@ -53,11 +56,17 @@ export function DriveLayout() {
     setSection,
     setSearchQuery,
     setCommandPaletteOpen,
+    renameItem,
+    moveItem,
+    showToast,
     syncNow,
   } = useDriveStore();
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [moreSheetOpen, setMoreSheetOpen] = useState(false);
+  const [drawerRenaming, setDrawerRenaming] = useState<DriveItem | null>(null);
+  const [drawerRenameVal, setDrawerRenameVal] = useState('');
+  const [drawerMoving, setDrawerMoving] = useState<DriveItem | null>(null);
   const [hasDesktopDrive, setHasDesktopDrive] = useState(() => isTauriDesktop());
   const pwa = usePwaInstall();
 
@@ -125,17 +134,17 @@ export function DriveLayout() {
   const mobilePrimaryTabs: Array<{ id: DriveSection; label: string; icon: React.ReactNode }> = [
     {
       id: 'files',
-      label: t('nav.myFiles', locale),
+      label: t('nav.mobileFiles', locale),
       icon: <HardDrive className="w-[18px] h-[18px]" />,
     },
     {
       id: 'media',
-      label: t('nav.media', locale),
+      label: t('nav.mobileMedia', locale),
       icon: <ImageIcon className="w-[18px] h-[18px]" />,
     },
     {
       id: 'recent',
-      label: t('nav.recent', locale),
+      label: t('nav.mobileRecent', locale),
       icon: <Clock className="w-[18px] h-[18px]" />,
     },
     {
@@ -244,7 +253,7 @@ export function DriveLayout() {
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder={t('drive.searchPlaceholder', locale)}
-              className="w-full pl-9 pr-16 py-2 min-h-[40px] sm:min-h-[36px] rounded-2xl bg-slate-200/60 dark:bg-white/[0.06] border border-transparent focus:border-sky-500/70 focus:bg-white dark:focus:bg-slate-900 text-sm outline-none transition-all"
+              className="w-full pl-9 pr-16 py-2 min-h-[44px] sm:min-h-[36px] rounded-2xl bg-slate-200/60 dark:bg-white/[0.06] border border-transparent focus:border-sky-500/70 focus:bg-white dark:focus:bg-slate-900 text-sm outline-none transition-all"
             />
             {searchQuery ? (
               <button
@@ -423,7 +432,7 @@ export function DriveLayout() {
                 />
               )}
               <Menu className="w-[18px] h-[18px]" />
-              <span className="mt-0.5 truncate max-w-[60px]">{t('nav.more', locale)}</span>
+              <span className="mt-0.5 truncate max-w-[60px]">{t('nav.mobileMore', locale)}</span>
             </motion.button>
           </div>
         </nav>
@@ -518,10 +527,152 @@ export function DriveLayout() {
       </AnimatePresence>
 
       <MediaPreviewModal />
-      <FileDetailsDrawer />
+      <FileDetailsDrawer
+        onRename={(item) => {
+          setDrawerRenaming(item);
+          setDrawerRenameVal(vaultMetaMap[item.id]?.name ?? item.name);
+        }}
+        onMove={(item) => setDrawerMoving(item)}
+      />
       <TransferDrawer />
       <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
       <CommandPalette onOpenSettings={() => setSettingsOpen(true)} />
+
+      {/* Shared Rename modal for FileDetailsDrawer */}
+      <AnimatePresence>
+        {drawerRenaming && (
+          <motion.div
+            variants={backdropVariants}
+            initial="hidden"
+            animate="visible"
+            exit="exit"
+            onClick={() => setDrawerRenaming(null)}
+            className="fixed inset-0 z-50 bg-black/55 backdrop-blur-md flex items-center justify-center p-4"
+          >
+            <motion.form
+              variants={modalVariants}
+              initial="hidden"
+              animate="visible"
+              exit="exit"
+              onClick={(e) => e.stopPropagation()}
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!drawerRenameVal.trim()) return;
+                try {
+                  await renameItem(drawerRenaming.id, drawerRenameVal);
+                  setDrawerRenaming(null);
+                } catch (err) {
+                  showToast(err instanceof Error ? err.message : String(err));
+                }
+              }}
+              className="w-full max-w-sm rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 p-5 space-y-4 shadow-2xl"
+            >
+              <h3 className="font-bold text-base">{t('action.rename', locale)}</h3>
+              <input
+                autoFocus
+                type="text"
+                value={drawerRenameVal}
+                onChange={(e) => setDrawerRenameVal(e.target.value)}
+                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-white/10 text-sm outline-none focus:border-sky-500"
+              />
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setDrawerRenaming(null)}
+                  className="px-3.5 py-2 rounded-xl text-sm text-slate-500 hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer"
+                >
+                  {t('drive.cancel', locale)}
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-sm font-semibold cursor-pointer"
+                >
+                  {t('drive.save', locale)}
+                </button>
+              </div>
+            </motion.form>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Shared Move modal for FileDetailsDrawer */}
+      <AnimatePresence>
+        {drawerMoving && (
+          <motion.div
+            variants={backdropVariants}
+            initial="hidden"
+            animate="visible"
+            exit="exit"
+            onClick={() => setDrawerMoving(null)}
+            className="fixed inset-0 z-50 bg-black/55 backdrop-blur-md flex items-center justify-center p-4"
+          >
+            <motion.div
+              variants={modalVariants}
+              initial="hidden"
+              animate="visible"
+              exit="exit"
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-sm rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 p-5 space-y-3 shadow-2xl"
+            >
+              <h3 className="font-bold text-base">
+                {t('action.move', locale)}: {vaultMetaMap[drawerMoving.id]?.name ?? drawerMoving.name}
+              </h3>
+              <div className="space-y-1 max-h-60 overflow-y-auto">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await moveItem(drawerMoving.id, 'root');
+                      setDrawerMoving(null);
+                    } catch (err) {
+                      showToast(err instanceof Error ? err.message : String(err));
+                    }
+                  }}
+                  className="w-full flex items-center gap-2 px-3 py-2.5 min-h-[44px] rounded-xl hover:bg-slate-100 dark:hover:bg-white/10 text-sm cursor-pointer"
+                >
+                  <Folder className="w-4 h-4 text-sky-500" />
+                  <span>{t('drive.root', locale)}</span>
+                </button>
+                {index.items
+                  .filter(
+                    (f) =>
+                      f.type === 'folder' &&
+                      f.trashedAt === null &&
+                      f.isVault === drawerMoving.isVault &&
+                      f.id !== drawerMoving.id,
+                  )
+                  .map((folder) => (
+                    <button
+                      key={folder.id}
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          await moveItem(drawerMoving.id, folder.id);
+                          setDrawerMoving(null);
+                        } catch (err) {
+                          showToast(err instanceof Error ? err.message : String(err));
+                        }
+                      }}
+                      className="w-full flex items-center gap-2 px-3 py-2.5 min-h-[44px] rounded-xl hover:bg-slate-100 dark:hover:bg-white/10 text-sm cursor-pointer"
+                    >
+                      <Folder className="w-4 h-4 text-sky-500" />
+                      <span className="truncate">{vaultMetaMap[folder.id]?.name ?? folder.name}</span>
+                    </button>
+                  ))}
+              </div>
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => setDrawerMoving(null)}
+                  className="px-3.5 py-2 rounded-xl text-sm text-slate-500 hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer"
+                >
+                  {t('drive.cancel', locale)}
+                </button>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

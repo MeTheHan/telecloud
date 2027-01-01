@@ -20,6 +20,7 @@ import { backdropVariants, sheetVariants, TG_SPRING } from '../lib/motion';
 export interface ContextMenuProps {
   item: DriveItem | null;
   position: { x: number; y: number } | null;
+  showSelect?: boolean;
   onClose: () => void;
   onRename: (item: DriveItem) => void;
   onMove: (item: DriveItem) => void;
@@ -36,6 +37,7 @@ function formatBytes(bytes: number): string {
 export function ContextMenu({
   item,
   position,
+  showSelect = true,
   onClose,
   onRename,
   onMove,
@@ -120,11 +122,13 @@ export function ContextMenu({
             label={t('action.details', locale)}
             onClick={() => handleAction(() => setDetailsItemId(item.id))}
           />
-          <MenuRow
-            icon={<CheckSquare className="w-4 h-4 text-slate-400" />}
-            label={isSelected ? t('action.deselect', locale) : t('action.select', locale)}
-            onClick={() => handleAction(() => toggleSelectItem(item.id))}
-          />
+          {showSelect && (
+            <MenuRow
+              icon={<CheckSquare className="w-4 h-4 text-slate-400" />}
+              label={isSelected ? t('action.deselect', locale) : t('action.select', locale)}
+              onClick={() => handleAction(() => toggleSelectItem(item.id))}
+            />
+          )}
           <div className="my-1.5 border-t border-slate-200/80 dark:border-white/10" />
           <MenuRow
             icon={

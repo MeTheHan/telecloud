@@ -25,7 +25,8 @@ export function BulkActionBar({ items, onRequestBatchMove }: BulkActionBarProps)
   } = useDriveStore();
 
   const selectedItems = items.filter((i) => selectedIds.includes(i.id));
-  const count = selectedIds.length;
+  const activeIds = selectedItems.map((i) => i.id);
+  const count = activeIds.length;
   const allStarred = selectedItems.length > 0 && selectedItems.every((i) => i.starred);
   const downloadableFiles = selectedItems.filter((i) => i.type === 'file');
 
@@ -59,13 +60,13 @@ export function BulkActionBar({ items, onRequestBatchMove }: BulkActionBarProps)
                 <BarButton
                   icon={<RotateCcw className="w-4 h-4 text-emerald-400" />}
                   label={t('action.restore', locale)}
-                  onClick={() => void run(() => batchRestore(selectedIds))}
+                  onClick={() => void run(() => batchRestore(activeIds))}
                 />
                 <BarButton
                   icon={<Trash2 className="w-4 h-4 text-rose-400" />}
                   label={t('action.deleteForever', locale)}
                   danger
-                  onClick={() => void run(() => batchPermanentDelete(selectedIds))}
+                  onClick={() => void run(() => batchPermanentDelete(activeIds))}
                 />
               </>
             ) : (
@@ -79,12 +80,12 @@ export function BulkActionBar({ items, onRequestBatchMove }: BulkActionBarProps)
                     />
                   }
                   label={allStarred ? t('action.unstar', locale) : t('action.star', locale)}
-                  onClick={() => void run(() => batchStar(selectedIds, !allStarred))}
+                  onClick={() => void run(() => batchStar(activeIds, !allStarred))}
                 />
                 <BarButton
                   icon={<FolderInput className="w-4 h-4 text-sky-300" />}
                   label={t('action.move', locale)}
-                  onClick={() => onRequestBatchMove(selectedIds)}
+                  onClick={() => onRequestBatchMove(activeIds)}
                 />
                 {downloadableFiles.length > 0 && (
                   <BarButton
@@ -104,7 +105,7 @@ export function BulkActionBar({ items, onRequestBatchMove }: BulkActionBarProps)
                   icon={<Trash2 className="w-4 h-4 text-rose-400" />}
                   label={t('action.trash', locale)}
                   danger
-                  onClick={() => void run(() => batchTrash(selectedIds))}
+                  onClick={() => void run(() => batchTrash(activeIds))}
                 />
               </>
             )}
@@ -113,7 +114,7 @@ export function BulkActionBar({ items, onRequestBatchMove }: BulkActionBarProps)
               type="button"
               onClick={clearSelection}
               aria-label={t('bulk.clear', locale)}
-              className="p-2 min-w-[36px] min-h-[36px] rounded-xl hover:bg-white/10 text-slate-300 hover:text-white transition-colors cursor-pointer"
+              className="p-2 min-w-[44px] min-h-[44px] sm:min-w-[36px] sm:min-h-[36px] flex items-center justify-center rounded-xl hover:bg-white/10 text-slate-300 hover:text-white transition-colors cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>
@@ -142,7 +143,7 @@ function BarButton({
       onClick={onClick}
       aria-label={label}
       title={label}
-      className={`flex items-center gap-1.5 px-2.5 py-2 min-h-[38px] rounded-xl text-xs font-medium transition-colors cursor-pointer ${
+      className={`flex items-center justify-center gap-1.5 px-2.5 py-2 min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-[36px] rounded-xl text-xs font-medium transition-colors cursor-pointer ${
         danger ? 'hover:bg-rose-500/20 text-rose-200' : 'hover:bg-white/10 text-slate-100'
       }`}
     >

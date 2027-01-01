@@ -62,8 +62,15 @@ export function AuthScreen() {
         setCountryPickerOpen(false);
       }
     };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setCountryPickerOpen(false);
+    };
     window.addEventListener('mousedown', onPointerDown);
-    return () => window.removeEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
   }, [countryPickerOpen]);
 
   useEffect(() => {
@@ -180,7 +187,7 @@ export function AuthScreen() {
             type="button"
             whileTap={{ scale: 0.93 }}
             onClick={() => setLocale(locale === 'tr' ? 'en' : 'tr')}
-            className="text-xs font-semibold px-3 py-1.5 min-h-[36px] rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-slate-100 backdrop-blur transition cursor-pointer"
+            className="text-xs font-semibold px-3 py-1.5 min-w-[44px] min-h-[44px] sm:min-h-[36px] rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-slate-100 backdrop-blur transition cursor-pointer"
           >
             {locale === 'tr' ? 'EN' : 'TR'}
           </motion.button>
@@ -230,7 +237,7 @@ export function AuthScreen() {
                   key={modeKey}
                   type="button"
                   onClick={() => setTab(modeKey)}
-                  className={`relative z-10 flex items-center justify-center gap-1.5 py-2.5 min-h-[42px] rounded-xl text-sm font-medium transition-colors cursor-pointer ${
+                  className={`relative z-10 flex items-center justify-center gap-1.5 py-2.5 min-h-[44px] rounded-xl text-sm font-medium transition-colors cursor-pointer ${
                     active ? 'text-white' : 'text-slate-400 hover:text-slate-200'
                   }`}
                 >
