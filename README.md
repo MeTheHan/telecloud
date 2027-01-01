@@ -8,6 +8,10 @@
 <a href="https://telecloud-sigma.vercel.app">
   <img src="https://img.shields.io/badge/LAUNCH_LIVE_APP-telecloud--sigma.vercel.app-0ea5e9?style=for-the-badge&logo=vercel&logoColor=white" alt="Launch Live App" height="36" />
 </a>
+&nbsp;
+<a href="https://github.com/MeTheHan/telecloud/releases/latest">
+  <img src="https://img.shields.io/badge/DOWNLOAD_WINDOWS_EXE-TeleCloud_v1.0.0-6366f1?style=for-the-badge&logo=windows11&logoColor=white" alt="Download Windows Installer" height="36" />
+</a>
 
 <br />
 <br />
@@ -19,7 +23,7 @@
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.7-3178c6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org)
 [![Tailwind CSS v4](https://img.shields.io/badge/Tailwind_CSS-v4-38bdf8?style=flat-square&logo=tailwindcss&logoColor=white)](https://tailwindcss.com)
 [![Tauri 2](https://img.shields.io/badge/Tauri-2-ffc131?style=flat-square&logo=tauri&logoColor=black)](https://v2.tauri.app)
-[![Tests](https://img.shields.io/badge/Vitest-50_Passing-22c55e?style=flat-square&logo=vitest&logoColor=white)](./package.json)
+[![Tests](https://img.shields.io/badge/Vitest-76_Passing-22c55e?style=flat-square&logo=vitest&logoColor=white)](./package.json)
 
 <br />
 

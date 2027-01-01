@@ -54,7 +54,8 @@ function isAllowedOrigin(origin: string | undefined): boolean {
   return (
     /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin) ||
     origin === 'tauri://localhost' ||
-    origin === 'http://tauri.localhost'
+    origin === 'http://tauri.localhost' ||
+    origin === 'https://tauri.localhost'
   );
 }
 

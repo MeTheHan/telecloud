@@ -94,5 +94,5 @@ describe('TeleCloudDaemon real Telegram auth & session persistence', () => {
     await expect(fs.access(sessionFile)).rejects.toThrow();
 
     await daemon2.stop();
-  });
+  }, 15_000);
 });

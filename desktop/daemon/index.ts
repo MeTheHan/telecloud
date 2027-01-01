@@ -20,6 +20,9 @@ function loadEnvFile(filePath: string): Record<string, string> {
   return vars;
 }
 
+declare const __TELECLOUD_EMBEDDED_API_ID__: number | undefined;
+declare const __TELECLOUD_EMBEDDED_API_HASH__: string | undefined;
+
 function resolveApiCredentials(): GramJsCredentials | null {
   const root = process.cwd();
   const envMerged = {
@@ -27,8 +30,16 @@ function resolveApiCredentials(): GramJsCredentials | null {
     ...loadEnvFile(path.join(root, '.env.local')),
     ...process.env,
   };
-  const apiId = Number(envMerged.VITE_TELEGRAM_API_ID ?? envMerged.TELEGRAM_API_ID ?? 0);
-  const apiHash = String(envMerged.VITE_TELEGRAM_API_HASH ?? envMerged.TELEGRAM_API_HASH ?? '').trim();
+  const embeddedId =
+    typeof __TELECLOUD_EMBEDDED_API_ID__ !== 'undefined' ? Number(__TELECLOUD_EMBEDDED_API_ID__) : 0;
+  const embeddedHash =
+    typeof __TELECLOUD_EMBEDDED_API_HASH__ !== 'undefined'
+      ? String(__TELECLOUD_EMBEDDED_API_HASH__).trim()
+      : '';
+  const apiId = Number(envMerged.VITE_TELEGRAM_API_ID ?? envMerged.TELEGRAM_API_ID ?? embeddedId);
+  const apiHash = String(
+    envMerged.VITE_TELEGRAM_API_HASH ?? envMerged.TELEGRAM_API_HASH ?? embeddedHash,
+  ).trim();
   if (apiId > 0 && apiHash.length > 0) {
     return { apiId, apiHash };
   }
@@ -46,11 +57,21 @@ async function main() {
     transport: fallbackDemo ? new MockTelegramTransport({ seedDemoFiles: true }) : undefined,
   });
 
-  const info = await daemon.start();
+  let info;
+  try {
+    info = await daemon.start();
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | undefined)?.code;
+    if (code === 'EADDRINUSE') {
+      console.log(`[TeleCloud Daemon] Port ${port} already active — reusing running instance.`);
+      process.exit(0);
+    }
+    throw err;
+  }
   console.log(`[TeleCloud Daemon] Ready at ${info.baseUrl}`);
   console.log(`[TeleCloud Daemon] WebDAV endpoint: ${info.webdavUrl}`);
   console.log(
-    `[TeleCloud Daemon] Telegram API credentials: ${apiCredentials ? 'loaded from .env.local' : 'not configured'}`,
+    `[TeleCloud Daemon] Telegram API credentials: ${apiCredentials ? 'ready' : 'not configured'}`,
   );
 
   const shutdown = async () => {

@@ -72,4 +72,27 @@ describe('VirtualDrivePanel', () => {
     await user.click(screen.getByRole('button', { name: /Önbelleği Temizle/i }));
     expect(clearSpy).toHaveBeenCalled();
   });
+
+  it('in Tauri desktop mode, hides npm dev command while daemon boots and auto-connects', async () => {
+    vi.spyOn(daemonClient, 'isTauriDesktop').mockReturnValue(true);
+    const fetchSpy = vi
+      .spyOn(daemonClient, 'fetchDaemonStatus')
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(baseStatus);
+
+    render(<VirtualDrivePanel />);
+
+    // Must show friendly starting state and NEVER show npm run drive:daemon inside .exe
+    expect(screen.getByText(/Sanal Disk servisi başlatılıyor/i)).toBeInTheDocument();
+    expect(screen.queryByText(/npm run drive:daemon/i)).not.toBeInTheDocument();
+
+    // Auto-retries and renders live panel once daemon finishes booting
+    await waitFor(
+      () => {
+        expect(screen.getByRole('button', { name: /Diskini Bağla/i })).toBeInTheDocument();
+      },
+      { timeout: 2500 },
+    );
+    expect(fetchSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
+  });
 });
