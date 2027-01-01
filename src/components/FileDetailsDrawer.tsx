@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   Download,
@@ -11,14 +11,17 @@ import {
   Lock,
   Music,
   Pencil,
+  Plus,
   ShieldCheck,
   Star,
+  Tag,
   Trash2,
   X,
 } from 'lucide-react';
 import type { DriveItem } from '../types/drive';
 import { useDriveStore } from '../store/useDriveStore';
 import { getBreadcrumbs } from '../lib/indexSync';
+import { getTagDisplay, PRESET_TAGS } from '../lib/tags';
 import { t } from '../lib/i18n';
 import { useItemThumbnail } from '../lib/thumbnails';
 import { backdropVariants, TG_SPRING } from '../lib/motion';
@@ -97,9 +100,12 @@ export function FileDetailsDrawer({ onRename, onMove }: FileDetailsDrawerProps) 
     setDetailsItemId,
     downloadItem,
     toggleStar,
+    setItemTags,
     trashItem,
     showToast,
   } = useDriveStore();
+
+  const [customTagInput, setCustomTagInput] = useState('');
 
   const rawItem = detailsItemId ? (index.items.find((i) => i.id === detailsItemId) ?? null) : null;
   const item = rawItem && rawItem.isVault && !vaultKey ? null : rawItem;
@@ -119,6 +125,7 @@ export function FileDetailsDrawer({ onRename, onMove }: FileDetailsDrawerProps) 
 
   const resolvedName = item ? (vaultMetaMap[item.id]?.name ?? item.name) : '';
   const mime = item ? (vaultMetaMap[item.id]?.mimeType ?? item.mimeType) : '';
+  const itemTags = item ? (vaultMetaMap[item.id]?.tags ?? item.tags ?? []) : [];
 
   const resolvedMap = new Map<string, string>(
     Object.entries(vaultMetaMap).map(([id, m]) => [id, m.name]),
@@ -196,6 +203,90 @@ export function FileDetailsDrawer({ onRename, onMove }: FileDetailsDrawerProps) 
                   )}
                 </div>
               </div>
+
+              {/* Color Tags Editor */}
+              {item.trashedAt === null && (
+                <div className="space-y-2.5 border-t border-slate-200/80 dark:border-white/10 pt-4">
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-slate-600 dark:text-slate-300">
+                    <Tag className="w-3.5 h-3.5 text-sky-500" />
+                    <span>{t('tags.title', locale)}</span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {PRESET_TAGS.map((tag) => {
+                      const active = itemTags.includes(tag.id);
+                      return (
+                        <button
+                          key={tag.id}
+                          type="button"
+                          onClick={() => {
+                            const next = active
+                              ? itemTags.filter((x) => x !== tag.id)
+                              : [...itemTags, tag.id];
+                            void run(() => setItemTags(item.id, next));
+                          }}
+                          className={`flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-[11px] font-semibold border transition-all cursor-pointer ${
+                            active
+                              ? tag.pill
+                              : 'border-slate-200/80 dark:border-white/10 text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-white/10'
+                          }`}
+                        >
+                          <span className={`w-2 h-2 rounded-full ${tag.dot}`} />
+                          <span>{locale === 'tr' ? tag.labelTr : tag.labelEn}</span>
+                        </button>
+                      );
+                    })}
+                    {itemTags
+                      .filter((tid) => !PRESET_TAGS.some((p) => p.id === tid))
+                      .map((customId) => {
+                        const display = getTagDisplay(customId, locale);
+                        return (
+                          <button
+                            key={customId}
+                            type="button"
+                            onClick={() =>
+                              void run(() =>
+                                setItemTags(
+                                  item.id,
+                                  itemTags.filter((x) => x !== customId),
+                                ),
+                              )
+                            }
+                            className={`flex items-center gap-1 px-2.5 py-1 rounded-xl text-[11px] font-semibold border cursor-pointer ${display.pill}`}
+                          >
+                            <span className={`w-2 h-2 rounded-full ${display.dot}`} />
+                            <span>{display.label}</span>
+                            <X className="w-3 h-3" />
+                          </button>
+                        );
+                      })}
+                  </div>
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const cleaned = customTagInput.trim();
+                      if (!cleaned || itemTags.includes(cleaned)) return;
+                      setCustomTagInput('');
+                      void run(() => setItemTags(item.id, [...itemTags, cleaned]));
+                    }}
+                    className="flex items-center gap-1.5"
+                  >
+                    <input
+                      type="text"
+                      value={customTagInput}
+                      onChange={(e) => setCustomTagInput(e.target.value)}
+                      placeholder={t('tags.addPlaceholder', locale)}
+                      className="flex-1 px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-white/5 border border-slate-200 dark:border-white/10 text-xs outline-none focus:border-sky-500"
+                    />
+                    <button
+                      type="submit"
+                      aria-label="Add tag"
+                      className="p-1.5 rounded-xl bg-sky-500/15 text-sky-600 dark:text-sky-300 hover:bg-sky-500/25 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                    </button>
+                  </form>
+                </div>
+              )}
 
               <dl className="space-y-3 text-xs border-t border-slate-200/80 dark:border-white/10 pt-4">
                 <DetailRow

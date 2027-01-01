@@ -97,6 +97,7 @@ fn spawn_embedded_daemon(app: &tauri::AppHandle) -> Option<Child> {
     let (node_path, bundle_path) = resolve_sidecar_paths(app)?;
     let mut cmd = Command::new(&node_path);
     cmd.arg(&bundle_path)
+        .env("TELECLOUD_DEMO", "0")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(open_daemon_log());
@@ -111,6 +112,101 @@ fn spawn_embedded_daemon(app: &tauri::AppHandle) -> Option<Child> {
     }
 
     cmd.spawn().ok()
+}
+
+const ALLOWED_UPDATE_PREFIX: &str = "https://github.com/MeTheHan/telecloud/releases/download/";
+
+fn is_safe_segment(seg: &str) -> bool {
+    !seg.is_empty()
+        && seg.len() <= 128
+        && seg != "."
+        && seg != ".."
+        && !seg.contains("..")
+        && seg
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+fn validate_update_download_url(url: &str) -> Result<String, String> {
+    let trimmed = url.trim();
+    let rest = trimmed
+        .strip_prefix(ALLOWED_UPDATE_PREFIX)
+        .ok_or_else(|| "Update URL is not from the official TeleCloud GitHub Releases repository".to_string())?;
+    let mut parts = rest.split('/');
+    let tag = parts.next().unwrap_or("");
+    let filename = parts.next().unwrap_or("");
+    if parts.next().is_some() || !is_safe_segment(tag) || !is_safe_segment(filename) {
+        return Err("Update URL path format is invalid".into());
+    }
+    if !filename.to_ascii_lowercase().ends_with(".exe") {
+        return Err("Only Windows .exe installer updates are allowed".into());
+    }
+    Ok(filename.to_string())
+}
+
+#[tauri::command]
+async fn install_desktop_update(app: tauri::AppHandle, download_url: String) -> Result<(), String> {
+    let filename = validate_update_download_url(&download_url)?;
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (app, filename);
+        return Err("In-app auto-installer is only supported on Windows".into());
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let dest = std::env::temp_dir().join(&filename);
+        let dest_clone = dest.clone();
+        let url_clone = download_url.trim().to_string();
+
+        tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+            let mut cmd = Command::new("curl.exe");
+            cmd.args([
+                "-fsSL",
+                "--proto",
+                "=https",
+                "--proto-redir",
+                "=https",
+                "--max-time",
+                "300",
+                "-o",
+            ])
+                .arg(&dest_clone)
+                .arg(&url_clone)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .creation_flags(CREATE_NO_WINDOW);
+
+            let output = cmd
+                .output()
+                .map_err(|e| format!("Failed to start curl.exe: {e}"))?;
+            if !output.status.success() {
+                let err_msg = String::from_utf8_lossy(&output.stderr);
+                return Err(format!("Update download failed: {}", err_msg.trim()));
+            }
+            let meta = std::fs::metadata(&dest_clone)
+                .map_err(|e| format!("Downloaded installer missing: {e}"))?;
+            if meta.len() < 1_000_000 {
+                let _ = std::fs::remove_file(&dest_clone);
+                return Err("Downloaded installer appears incomplete".into());
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|e| format!("Updater task failed: {e}"))??;
+
+        cleanup_virtual_drive_on_exit();
+        stop_embedded_daemon(&app);
+
+        Command::new(&dest)
+            .spawn()
+            .map_err(|e| format!("Failed to launch update installer: {e}"))?;
+
+        app.exit(0);
+        Ok(())
+    }
 }
 
 fn stop_embedded_daemon(app: &tauri::AppHandle) {
@@ -144,6 +240,7 @@ fn cleanup_virtual_drive_on_exit() {}
 pub fn run() {
     let app = tauri::Builder::default()
         .manage(DaemonProcess(Mutex::new(None)))
+        .invoke_handler(tauri::generate_handler![install_desktop_update])
         .setup(|app| {
             // Silently start the embedded local TeleCloud WebDAV daemon
             if let Some(child) = spawn_embedded_daemon(app.handle()) {
@@ -209,7 +306,7 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::strip_windows_verbatim_prefix;
+    use super::{strip_windows_verbatim_prefix, validate_update_download_url};
     use std::path::PathBuf;
 
     #[test]
@@ -230,5 +327,25 @@ mod tests {
     fn leaves_regular_paths_unchanged() {
         let input = PathBuf::from(r"C:\TeleCloud\resources\node.exe");
         assert_eq!(strip_windows_verbatim_prefix(input.clone()), input);
+    }
+
+    #[test]
+    fn allows_official_telecloud_exe_release_url() {
+        let url = "https://github.com/MeTheHan/telecloud/releases/download/v1.2.0/TeleCloud_1.2.0_x64-setup.exe";
+        assert_eq!(
+            validate_update_download_url(url).unwrap(),
+            "TeleCloud_1.2.0_x64-setup.exe"
+        );
+    }
+
+    #[test]
+    fn rejects_untrusted_or_malformed_update_urls() {
+        assert!(validate_update_download_url("https://evil.example.com/TeleCloud.exe").is_err());
+        assert!(validate_update_download_url("https://github.com/MeTheHan/telecloud/releases/download/v1.2.0/run.bat").is_err());
+        assert!(validate_update_download_url("https://github.com/MeTheHan/telecloud/releases/download/v1.2.0/../evil.exe").is_err());
+        assert!(validate_update_download_url("https://github.com/MeTheHan/telecloud/releases/download/v1.2.0/a.exe?x=1").is_err());
+        assert!(validate_update_download_url("https://github.com/MeTheHan/telecloud/releases/download/v1.2.0/%2e%2e/evil.exe").is_err());
+        assert!(validate_update_download_url("https://github.com/MeTheHan/telecloud/releases/download/v1.2.0/a:b.exe").is_err());
+        assert!(validate_update_download_url("https://github.com/MeTheHan/telecloud/releases/download/v1.2.0/sub/a.exe").is_err());
     }
 }

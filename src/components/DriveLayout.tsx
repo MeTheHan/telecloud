@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   Clock,
+  CopyCheck,
   Download,
   Folder,
   HardDrive,
@@ -12,6 +13,7 @@ import {
   RefreshCw,
   Search,
   Settings,
+  ShieldCheck,
   Star,
   Trash2,
   WifiOff,
@@ -24,6 +26,7 @@ import { fetchDaemonStatus, isTauriDesktop } from '../lib/daemonClient';
 import {
   checkForAppUpdate,
   dismissUpdateVersion,
+  invokeDesktopUpdate,
   type AppUpdateInfo,
 } from '../lib/updateChecker';
 import { t } from '../lib/i18n';
@@ -39,6 +42,9 @@ import { VirtualDrivePanel } from './VirtualDrivePanel';
 import { WebVirtualDriveBridge } from './WebVirtualDriveBridge';
 import { StorageBreakdownWidget } from './StorageBreakdownWidget';
 import { CommandPalette } from './CommandPalette';
+import { NoteEditorModal, type NoteEditorTarget } from './NoteEditorModal';
+import { DuplicatesModal } from './DuplicatesModal';
+import { SharePackageModal, type ShareModalState } from './SharePackageModal';
 
 function isLocalHostOrigin(): boolean {
   if (typeof window === 'undefined') return false;
@@ -69,11 +75,15 @@ export function DriveLayout() {
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [moreSheetOpen, setMoreSheetOpen] = useState(false);
+  const [noteTarget, setNoteTarget] = useState<NoteEditorTarget | null>(null);
+  const [duplicatesOpen, setDuplicatesOpen] = useState(false);
+  const [shareModalState, setShareModalState] = useState<ShareModalState>(null);
   const [drawerRenaming, setDrawerRenaming] = useState<DriveItem | null>(null);
   const [drawerRenameVal, setDrawerRenameVal] = useState('');
   const [drawerMoving, setDrawerMoving] = useState<DriveItem | null>(null);
   const [hasDesktopDrive, setHasDesktopDrive] = useState(() => isTauriDesktop());
   const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
   const pwa = usePwaInstall();
 
   useEffect(() => {
@@ -239,7 +249,7 @@ export function DriveLayout() {
 
         {/* Interactive Storage Breakdown Widget */}
         <div className="mt-3 mb-2">
-          <StorageBreakdownWidget />
+          <StorageBreakdownWidget onOpenDuplicates={() => setDuplicatesOpen(true)} />
         </div>
 
         <motion.button
@@ -342,14 +352,36 @@ export function DriveLayout() {
                   </span>
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
-                  <a
-                    href={isTauriDesktop() ? updateInfo.downloadUrl : updateInfo.releaseUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="px-3 py-1 rounded-xl bg-gradient-to-r from-sky-500 to-indigo-500 hover:from-sky-400 hover:to-indigo-400 text-white font-semibold transition-all"
-                  >
-                    {t('update.download', locale)}
-                  </a>
+                  {isTauriDesktop() && updateInfo.isDirectWindowsExe ? (
+                    <button
+                      type="button"
+                      disabled={installingUpdate}
+                      onClick={async () => {
+                        setInstallingUpdate(true);
+                        try {
+                          await invokeDesktopUpdate(updateInfo.downloadUrl);
+                        } catch (err) {
+                          setInstallingUpdate(false);
+                          showToast(err instanceof Error ? err.message : String(err));
+                          window.open(updateInfo.releaseUrl, '_blank', 'noopener,noreferrer');
+                        }
+                      }}
+                      className="px-3 py-1 rounded-xl bg-gradient-to-r from-sky-500 to-indigo-500 hover:from-sky-400 hover:to-indigo-400 text-white font-semibold transition-all cursor-pointer disabled:opacity-60"
+                    >
+                      {installingUpdate
+                        ? t('update.installing', locale)
+                        : t('update.download', locale)}
+                    </button>
+                  ) : (
+                    <a
+                      href={isTauriDesktop() ? updateInfo.downloadUrl : updateInfo.releaseUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="px-3 py-1 rounded-xl bg-gradient-to-r from-sky-500 to-indigo-500 hover:from-sky-400 hover:to-indigo-400 text-white font-semibold transition-all"
+                    >
+                      {t('update.download', locale)}
+                    </a>
+                  )}
                   <button
                     type="button"
                     onClick={() => {
@@ -442,7 +474,22 @@ export function DriveLayout() {
           ) : activeSection === 'recent' ? (
             <RecentView />
           ) : (
-            <FileBrowser />
+            <FileBrowser
+              externalOverlayOpen={Boolean(noteTarget) || duplicatesOpen || Boolean(shareModalState)}
+              onNewNote={() =>
+                setNoteTarget({
+                  initialName: 'not.md',
+                  initialContent: '',
+                })
+              }
+              onShareEncrypted={(item) =>
+                setShareModalState({
+                  mode: 'export',
+                  itemId: item.id,
+                  itemName: vaultMetaMap[item.id]?.name ?? item.name,
+                })
+              }
+            />
           )}
         </main>
 
@@ -556,6 +603,28 @@ export function DriveLayout() {
                   type="button"
                   onClick={() => {
                     setMoreSheetOpen(false);
+                    setDuplicatesOpen(true);
+                  }}
+                  className="w-full flex items-center gap-3 px-4 py-3 min-h-[48px] rounded-2xl text-sm font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer"
+                >
+                  <CopyCheck className="w-5 h-5 text-sky-400" />
+                  <span>{t('dup.title', locale)}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMoreSheetOpen(false);
+                    setShareModalState({ mode: 'import' });
+                  }}
+                  className="w-full flex items-center gap-3 px-4 py-3 min-h-[48px] rounded-2xl text-sm font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer"
+                >
+                  <ShieldCheck className="w-5 h-5 text-emerald-400" />
+                  <span>{t('palette.openSharePkg', locale)}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMoreSheetOpen(false);
                     setSettingsOpen(true);
                   }}
                   className="w-full flex items-center gap-3 px-4 py-3 min-h-[48px] rounded-2xl text-sm font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer"
@@ -565,7 +634,12 @@ export function DriveLayout() {
                 </button>
               </div>
 
-              <StorageBreakdownWidget />
+              <StorageBreakdownWidget
+                onOpenDuplicates={() => {
+                  setMoreSheetOpen(false);
+                  setDuplicatesOpen(true);
+                }}
+              />
             </motion.div>
           </motion.div>
         )}
@@ -586,7 +660,7 @@ export function DriveLayout() {
         )}
       </AnimatePresence>
 
-      <MediaPreviewModal />
+      <MediaPreviewModal onEditNote={(target) => setNoteTarget(target)} />
       <FileDetailsDrawer
         onRename={(item) => {
           setDrawerRenaming(item);
@@ -596,7 +670,15 @@ export function DriveLayout() {
       />
       <TransferDrawer />
       <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
-      <CommandPalette onOpenSettings={() => setSettingsOpen(true)} />
+      <CommandPalette
+        onOpenSettings={() => setSettingsOpen(true)}
+        onNewNote={() => setNoteTarget({ initialName: 'not.md', initialContent: '' })}
+        onOpenDuplicates={() => setDuplicatesOpen(true)}
+        onOpenShareImport={() => setShareModalState({ mode: 'import' })}
+      />
+      <NoteEditorModal target={noteTarget} onClose={() => setNoteTarget(null)} />
+      <DuplicatesModal open={duplicatesOpen} onClose={() => setDuplicatesOpen(false)} />
+      <SharePackageModal state={shareModalState} onClose={() => setShareModalState(null)} />
 
       {/* Shared Rename modal for FileDetailsDrawer */}
       <AnimatePresence>

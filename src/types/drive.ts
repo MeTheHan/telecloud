@@ -33,6 +33,8 @@ export interface DriveItem {
   encryptedMeta: string | null;
   chunks: DriveChunk[];
   thumbnailMessageId?: number | null;
+  tags?: string[];
+  sha256?: string;
 }
 
 export interface Tombstone {

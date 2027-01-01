@@ -18,6 +18,16 @@ export interface DesktopCacheStats {
   dirtyCount: number;
 }
 
+export interface DesktopWatchFolderStatus {
+  id: string;
+  localPath: string;
+  remoteFolderName: string;
+  enabled: boolean;
+  syncedCount: number;
+  lastSyncedAt: number | null;
+  lastError: string | null;
+}
+
 export interface DesktopDaemonStatus {
   authenticated: boolean;
   hasApiCredentials?: boolean;
@@ -31,16 +41,26 @@ export interface DesktopDaemonStatus {
   autostart?: boolean;
   autoMount?: boolean;
   preferredDriveLetter?: string;
+  watchFolders?: DesktopWatchFolderStatus[];
   token?: string;
   mount: DesktopMountStatus;
   cache: DesktopCacheStats;
 }
 
-const DAEMON_BASE = 'http://127.0.0.1:47821';
+export const DAEMON_BASE = 'http://127.0.0.1:47821';
 let cachedDaemonToken: string | null = null;
+
+export function getCachedDaemonToken(): string | null {
+  return cachedDaemonToken;
+}
 
 export function isTauriDesktop(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+}
+
+export function getDaemonStreamUrl(itemId: string): string | null {
+  if (!cachedDaemonToken) return null;
+  return `${DAEMON_BASE}/_telecloud/stream/${encodeURIComponent(itemId)}?token=${encodeURIComponent(cachedDaemonToken)}`;
 }
 
 async function daemonFetch<T>(path: string, init?: RequestInit): Promise<T> {
@@ -153,5 +173,57 @@ export async function submitDaemonPassword(
 export async function logoutDaemonTelegram(): Promise<{ authenticated: boolean }> {
   return daemonFetch('/_telecloud/auth/logout', {
     method: 'POST',
+  });
+}
+
+export async function migrateSessionToDaemon(
+  session: string,
+): Promise<{ authenticated: boolean; mode: 'telegram' | 'demo'; user: TelegramUser }> {
+  return daemonFetch('/_telecloud/auth/session', {
+    method: 'POST',
+    body: JSON.stringify({ session }),
+  });
+}
+
+export async function startDaemonQrAuth(): Promise<{
+  status: 'waiting' | 'password_required' | 'authenticated' | 'error';
+  qrUrl: string | null;
+  error: string | null;
+}> {
+  return daemonFetch('/_telecloud/auth/qr/start', {
+    method: 'POST',
+  });
+}
+
+export async function pollDaemonQrStatus(): Promise<{
+  status: 'idle' | 'waiting' | 'password_required' | 'authenticated' | 'error';
+  qrUrl: string | null;
+  error: string | null;
+  user: TelegramUser | null;
+}> {
+  return daemonFetch('/_telecloud/auth/qr/status');
+}
+
+export async function waitForDesktopDaemon(timeoutMs = 4000): Promise<DesktopDaemonStatus | null> {
+  if (!isTauriDesktop()) return null;
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const status = await fetchDaemonStatus();
+    if (status) return status;
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  return await fetchDaemonStatus();
+}
+
+export async function manageWatchFolder(payload: {
+  action: 'add' | 'remove' | 'toggle';
+  id?: string;
+  localPath?: string;
+  remoteFolderName?: string;
+  enabled?: boolean;
+}): Promise<{ watchFolders: DesktopWatchFolderStatus[] }> {
+  return daemonFetch('/_telecloud/watch', {
+    method: 'POST',
+    body: JSON.stringify(payload),
   });
 }

@@ -15,16 +15,25 @@ import type {
 } from '../types/drive';
 import {
   clearAllCache,
+  clearSession,
   loadCachedIndex,
   loadSession,
   saveCachedIndex,
   saveSession,
 } from '../lib/cache';
 import {
+  isTauriDesktop,
+  logoutDaemonTelegram,
+  migrateSessionToDaemon,
+  waitForDesktopDaemon,
+} from '../lib/daemonClient';
+import { DaemonBridgeTransport } from '../lib/telegram/daemonTransport';
+import {
   PBKDF2_ITERATIONS,
   createVaultConfig,
   decryptVaultBuffer,
   decryptVaultMetadata,
+  encryptVaultBuffer,
   encryptVaultMetadata,
   unlockVault,
   type VaultItemMetadata,
@@ -32,6 +41,8 @@ import {
 import { detectDownloadStrategy, saveBytesToDevice } from '../lib/downloadHelper';
 import type { FileWithRelativePath } from '../lib/folderUpload';
 import { DEFAULT_LOCALE, t } from '../lib/i18n';
+import { createSharePackage, openSharePackage } from '../lib/sharePackage';
+import { buildZipArchive, type ZipInputEntry } from '../lib/zipBuilder';
 import { normalizePhoneNumber } from '../lib/phone';
 import {
   createEmptyIndex,
@@ -150,6 +161,7 @@ export interface DriveStoreState {
   authStep: AuthStep;
   isRestoringSession: boolean;
   mode: 'telegram' | 'demo' | null;
+  usingDaemonBridge: boolean;
   user: TelegramUser | null;
   qrUrl: string | null;
   authError: string | null;
@@ -165,6 +177,7 @@ export interface DriveStoreState {
   detailsItemId: string | null;
   commandPaletteOpen: boolean;
   mediaFilter: MediaFilter;
+  activeTagFilter: string | null;
   isOnline: boolean;
   isSyncing: boolean;
   toastMessage: string | null;
@@ -194,6 +207,7 @@ export interface DriveStoreState {
   setDetailsItemId: (itemId: string | null) => void;
   setCommandPaletteOpen: (open: boolean) => void;
   setMediaFilter: (filter: MediaFilter) => void;
+  setActiveTagFilter: (tag: string | null) => void;
   setPreviewItemId: (itemId: string | null) => void;
   showToast: (message: string | null, durationMs?: number) => void;
   resetAuthStep: () => void;
@@ -214,6 +228,15 @@ export interface DriveStoreState {
   renameItem: (itemId: string, newName: string) => Promise<void>;
   moveItem: (itemId: string, newParentId: string) => Promise<void>;
   toggleStar: (itemId: string) => Promise<void>;
+  setItemTags: (itemId: string, tags: string[]) => Promise<void>;
+  saveTextFile: (opts: { itemId?: string; name: string; content: string }) => Promise<string>;
+  downloadItemsAsZip: (ids: string[], archiveName?: string) => Promise<number>;
+  exportEncryptedSharePackage: (itemId: string, passphrase: string) => Promise<void>;
+  importEncryptedSharePackage: (
+    bytes: Uint8Array,
+    passphrase: string,
+    saveToCloud: boolean,
+  ) => Promise<{ name: string; mimeType: string; size: number }>;
   trashItem: (itemId: string) => Promise<void>;
   restoreItem: (itemId: string) => Promise<void>;
   permanentlyDeleteItem: (itemId: string) => Promise<void>;
@@ -375,12 +398,15 @@ export const useDriveStore = create<DriveStoreState>((set, get) => {
     if (session && transport.mode === 'telegram') {
       await saveSession(session);
       setSavedSessionFlag(user);
+    } else if (transport instanceof DaemonBridgeTransport) {
+      setSavedSessionFlag(user);
     }
 
     set({
       authStep: 'authenticated',
       isRestoringSession: false,
       mode: transport.mode,
+      usingDaemonBridge: transport instanceof DaemonBridgeTransport,
       user,
       qrUrl: null,
       authError: null,
@@ -392,6 +418,7 @@ export const useDriveStore = create<DriveStoreState>((set, get) => {
     authStep: 'idle',
     isRestoringSession: hasSavedSessionFlag(),
     mode: null,
+    usingDaemonBridge: false,
     user: null,
     qrUrl: null,
     authError: null,
@@ -407,6 +434,7 @@ export const useDriveStore = create<DriveStoreState>((set, get) => {
     detailsItemId: null,
     commandPaletteOpen: false,
     mediaFilter: 'all',
+    activeTagFilter: null,
     isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
     isSyncing: false,
     toastMessage: null,
@@ -473,6 +501,7 @@ export const useDriveStore = create<DriveStoreState>((set, get) => {
     setDetailsItemId: (detailsItemId) => set({ detailsItemId }),
     setCommandPaletteOpen: (commandPaletteOpen) => set({ commandPaletteOpen }),
     setMediaFilter: (mediaFilter) => set({ mediaFilter }),
+    setActiveTagFilter: (activeTagFilter) => set({ activeTagFilter, selectedIds: [] }),
     setPreviewItemId: (previewItemId) => set({ previewItemId }),
     showToast: (toastMessage, durationMs = 3500) => {
       if (toastTimer) clearTimeout(toastTimer);
@@ -485,10 +514,45 @@ export const useDriveStore = create<DriveStoreState>((set, get) => {
     },
     resetAuthStep: () => {
       pendingQrPasswordResolver = null;
+      if (activeTransport && get().authStep !== 'authenticated') {
+        void activeTransport.disconnect().catch(() => {});
+        activeTransport = null;
+      }
       set({ authStep: 'idle', qrUrl: null, authError: null });
     },
 
     restoreSession: async () => {
+      // Unified Desktop Single Sign-On: daemon owns the single Telegram session
+      if (isTauriDesktop()) {
+        const daemonStatus = await waitForDesktopDaemon(4000);
+        if (daemonStatus) {
+          if (daemonStatus.authenticated && daemonStatus.mode === 'telegram') {
+            await clearSession().catch(() => {});
+            const bridge = new DaemonBridgeTransport(daemonStatus.user);
+            await bindTransport(bridge);
+            return;
+          }
+          // Seamless v1.1.0 -> v1.2.0 migration: move WebView IndexedDB session into daemon
+          const legacySession = await loadSession();
+          if (legacySession && daemonStatus.hasApiCredentials) {
+            try {
+              const migrated = await migrateSessionToDaemon(legacySession);
+              if (migrated.authenticated) {
+                await clearSession().catch(() => {});
+                const bridge = new DaemonBridgeTransport(migrated.user);
+                await bindTransport(bridge);
+                return;
+              }
+            } catch {
+              // Expired legacy session -> fall through cleanly to AuthScreen
+            }
+          }
+          setSavedSessionFlag(null);
+          set({ isRestoringSession: false });
+          return;
+        }
+      }
+
       const creds = getConfiguredApiCredentials();
       const savedSession = await loadSession();
       if (!savedSession) {
@@ -548,14 +612,32 @@ export const useDriveStore = create<DriveStoreState>((set, get) => {
     },
 
     startTelegramPhoneAuth: async (phone) => {
+      set({ authError: null });
+      const normalized = normalizePhoneNumber(phone);
+
+      if (isTauriDesktop()) {
+        const daemonStatus = await waitForDesktopDaemon(3000);
+        if (daemonStatus?.hasApiCredentials) {
+          const bridge = new DaemonBridgeTransport();
+          activeTransport = bridge;
+          try {
+            await bridge.startPhoneAuth(normalized);
+            set({ authStep: 'phone_code_required' });
+            return;
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            set({ authError: msg });
+            throw err;
+          }
+        }
+      }
+
       const creds = getConfiguredApiCredentials();
       if (!creds) {
         const msg = t('auth.setupBanner', get().locale);
         set({ authError: msg });
         throw new Error(msg);
       }
-      set({ authError: null });
-      const normalized = normalizePhoneNumber(phone);
       const transport = new GramJsTransport(creds);
       activeTransport = transport;
       try {
@@ -605,13 +687,39 @@ export const useDriveStore = create<DriveStoreState>((set, get) => {
     },
 
     startTelegramQrAuth: async () => {
+      set({ authError: null, authStep: 'qr_waiting', qrUrl: null });
+
+      if (isTauriDesktop()) {
+        const daemonStatus = await waitForDesktopDaemon(3000);
+        if (daemonStatus?.hasApiCredentials) {
+          const bridge = new DaemonBridgeTransport();
+          activeTransport = bridge;
+          try {
+            await bridge.startQrAuth(
+              (url) => set({ qrUrl: url }),
+              () =>
+                new Promise<string>((resolve) => {
+                  pendingQrPasswordResolver = resolve;
+                  set({ authStep: 'password_required', qrUrl: null });
+                }),
+            );
+            await bindTransport(bridge);
+            return;
+          } catch (err) {
+            pendingQrPasswordResolver = null;
+            const msg = err instanceof Error ? err.message : String(err);
+            set({ authError: msg, authStep: 'idle', qrUrl: null });
+            throw err;
+          }
+        }
+      }
+
       const creds = getConfiguredApiCredentials();
       if (!creds) {
         const msg = t('auth.setupBanner', get().locale);
-        set({ authError: msg });
+        set({ authError: msg, authStep: 'idle' });
         throw new Error(msg);
       }
-      set({ authError: null, authStep: 'qr_waiting', qrUrl: null });
       const transport = new GramJsTransport(creds);
       activeTransport = transport;
       try {
@@ -647,6 +755,9 @@ export const useDriveStore = create<DriveStoreState>((set, get) => {
         await activeTransport.disconnect();
         activeTransport = null;
       }
+      if (isTauriDesktop()) {
+        await logoutDaemonTelegram().catch(() => {});
+      }
       clearAllThumbnails();
       await clearAllCache();
       setSavedSessionFlag(null);
@@ -654,6 +765,7 @@ export const useDriveStore = create<DriveStoreState>((set, get) => {
         authStep: 'idle',
         isRestoringSession: false,
         mode: null,
+        usingDaemonBridge: false,
         user: null,
         qrUrl: null,
         authError: null,
@@ -813,6 +925,214 @@ export const useDriveStore = create<DriveStoreState>((set, get) => {
       const nextIndex = upsertItem(get().index, updated, now);
       set({ index: nextIndex });
       scheduleRemoteSync(nextIndex);
+    },
+
+    setItemTags: async (itemId, tags) => {
+      assertOnline();
+      const target = get().index.items.find((i) => i.id === itemId);
+      if (!target) return;
+      const cleanTags = Array.from(
+        new Set(tags.map((x) => x.trim().toLowerCase()).filter(Boolean)),
+      ).slice(0, 8);
+      const now = Date.now();
+
+      if (target.isVault) {
+        const key = get().vaultKey;
+        if (!key) throw new Error('Vault must be unlocked');
+        const prevMeta = get().vaultMetaMap[itemId] ?? {
+          name: target.name,
+          mimeType: target.mimeType,
+        };
+        const nextMeta: VaultItemMetadata = { ...prevMeta, tags: cleanTags };
+        const encryptedMeta = await encryptVaultMetadata(key, nextMeta);
+        const updated: DriveItem = {
+          ...target,
+          tags: undefined,
+          encryptedMeta,
+          updatedAt: now,
+        };
+        const nextIndex = upsertItem(get().index, updated, now);
+        set((s) => ({
+          index: nextIndex,
+          vaultMetaMap: { ...s.vaultMetaMap, [itemId]: nextMeta },
+        }));
+        scheduleRemoteSync(nextIndex);
+        return;
+      }
+
+      const updated: DriveItem = {
+        ...target,
+        tags: cleanTags.length > 0 ? cleanTags : undefined,
+        updatedAt: now,
+      };
+      const nextIndex = upsertItem(get().index, updated, now);
+      set({ index: nextIndex });
+      scheduleRemoteSync(nextIndex);
+    },
+
+    saveTextFile: async ({ itemId, name, content }) => {
+      assertOnline();
+      if (!activeTransport) throw new Error('Not connected');
+      const trimmedName = name.trim() || 'Not.md';
+      const lower = trimmedName.toLowerCase();
+      const mimeType = lower.endsWith('.md')
+        ? 'text/markdown'
+        : lower.endsWith('.json')
+          ? 'application/json'
+          : 'text/plain';
+
+      const existing = itemId ? get().index.items.find((i) => i.id === itemId) ?? null : null;
+      const isVault = existing ? existing.isVault : get().activeSection === 'vault';
+      const parentId = existing ? existing.parentId : get().currentFolderId;
+      const id =
+        existing?.id ??
+        (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `note-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+
+      const rawBytes = new TextEncoder().encode(content);
+      const now = Date.now();
+      let payloadBytes: Uint8Array = rawBytes;
+      let storedName = trimmedName;
+      let encryptedMeta: string | null = null;
+      let nextVaultMeta: VaultItemMetadata | null = null;
+
+      if (isVault) {
+        const key = get().vaultKey;
+        if (!key) throw new Error('Vault must be unlocked');
+        payloadBytes = await encryptVaultBuffer(key, rawBytes);
+        storedName = `vault-${id.slice(0, 8)}`;
+        const prevMeta = existing ? get().vaultMetaMap[existing.id] : undefined;
+        const { sha256: _staleSha, ...restPrevMeta } = prevMeta ?? {};
+        void _staleSha;
+        nextVaultMeta = {
+          ...restPrevMeta,
+          name: trimmedName,
+          mimeType,
+        };
+        encryptedMeta = await encryptVaultMetadata(key, nextVaultMeta);
+      }
+
+      const caption = isVault
+        ? JSON.stringify({ tc: 1, id, vault: 1, part: 0, total: 1 })
+        : JSON.stringify({
+            tc: 1,
+            id,
+            pid: parentId,
+            name: trimmedName,
+            part: 0,
+            total: 1,
+            mime: mimeType,
+          });
+
+      const uploaded = await activeTransport.uploadFile({
+        data: payloadBytes,
+        filename: isVault ? `${storedName}.tcv` : trimmedName,
+        caption,
+      });
+
+      const oldMsgIds = existing ? existing.chunks.map((c) => c.messageId) : [];
+
+      const item: DriveItem = {
+        id,
+        type: 'file',
+        name: storedName,
+        parentId,
+        size: rawBytes.byteLength,
+        mimeType: isVault ? 'application/octet-stream' : mimeType,
+        createdAt: existing?.createdAt ?? now,
+        updatedAt: now,
+        trashedAt: null,
+        starred: existing?.starred ?? false,
+        isVault,
+        encryptedMeta,
+        tags: isVault ? undefined : existing?.tags,
+        chunks: [{ messageId: uploaded.messageId, size: uploaded.size, partIndex: 0 }],
+      };
+
+      const nextIndex = upsertItem(get().index, item, now);
+      set((s) => ({
+        index: nextIndex,
+        vaultMetaMap:
+          isVault && nextVaultMeta
+            ? { ...s.vaultMetaMap, [id]: nextVaultMeta }
+            : s.vaultMetaMap,
+      }));
+      const ns = activeTransport.mode ?? get().mode ?? 'telegram';
+      void saveCachedIndex(nextIndex, ns);
+      await activeTransport.savePinnedIndex(nextIndex);
+
+      if (oldMsgIds.length > 0) {
+        await activeTransport.deleteMessages(oldMsgIds).catch(() => {});
+      }
+      return id;
+    },
+
+    downloadItemsAsZip: async (ids, archiveName) => {
+      const { index, vaultMetaMap, vaultKey } = get();
+      const entries: ZipInputEntry[] = [];
+      const visited = new Set<string>();
+
+      const collect = async (item: DriveItem, prefix: string) => {
+        if (visited.has(item.id) || item.trashedAt !== null) return;
+        if (item.isVault && !vaultKey) return;
+        visited.add(item.id);
+        const name = vaultMetaMap[item.id]?.name ?? item.name;
+        const relPath = prefix ? `${prefix}/${name}` : name;
+
+        if (item.type === 'folder') {
+          const children = index.items.filter(
+            (c) => c.parentId === item.id && c.trashedAt === null && c.isVault === item.isVault,
+          );
+          for (const child of children) {
+            await collect(child, relPath);
+          }
+        } else {
+          const bytes = await get().fetchItemBytes(item.id);
+          entries.push({ path: relPath, data: bytes, modifiedAt: new Date(item.updatedAt) });
+        }
+      };
+
+      for (const id of ids) {
+        const found = index.items.find((i) => i.id === id);
+        if (found) await collect(found, '');
+      }
+      if (entries.length === 0) return 0;
+
+      const zipBytes = buildZipArchive(entries);
+      const outName = archiveName
+        ? archiveName.toLowerCase().endsWith('.zip')
+          ? archiveName
+          : `${archiveName}.zip`
+        : 'TeleCloud-Archive.zip';
+      await saveBytesToDevice(zipBytes, outName, 'application/zip');
+      return entries.length;
+    },
+
+    exportEncryptedSharePackage: async (itemId, passphrase) => {
+      const item = get().index.items.find((i) => i.id === itemId);
+      if (!item || item.type !== 'file') throw new Error('File not found');
+      const name = get().vaultMetaMap[item.id]?.name ?? item.name;
+      const mimeType = get().vaultMetaMap[item.id]?.mimeType ?? item.mimeType;
+      const bytes = await get().fetchItemBytes(item.id);
+      const pkg = await createSharePackage({ name, mimeType, data: bytes }, passphrase);
+      await saveBytesToDevice(pkg, `${name}.tcv`, 'application/octet-stream');
+    },
+
+    importEncryptedSharePackage: async (bytes, passphrase, saveToCloud) => {
+      if (saveToCloud && get().activeSection === 'vault' && !get().vaultKey) {
+        throw new Error('Vault must be unlocked before saving decrypted files into Vault');
+      }
+      const opened = await openSharePackage(bytes, passphrase);
+      if (saveToCloud && activeQueue) {
+        const copy = new Uint8Array(opened.data.byteLength);
+        copy.set(opened.data);
+        const file = new File([copy.buffer], opened.name, { type: opened.mimeType });
+        await get().uploadFiles([file]);
+      } else {
+        await saveBytesToDevice(opened.data, opened.name, opened.mimeType);
+      }
+      return { name: opened.name, mimeType: opened.mimeType, size: opened.data.byteLength };
     },
 
     trashItem: async (itemId) => {

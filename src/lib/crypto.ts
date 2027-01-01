@@ -23,6 +23,8 @@ export interface VaultItemMetadata {
   name: string;
   mimeType: string;
   thumbnailBase64?: string;
+  tags?: string[];
+  sha256?: string;
 }
 
 function toBase64(bytes: Uint8Array): string {

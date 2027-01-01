@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
+  Archive,
   CheckSquare,
   Download,
   Eye,
@@ -9,11 +10,13 @@ import {
   Info,
   Pencil,
   RotateCcw,
+  ShieldCheck,
   Star,
   Trash2,
 } from 'lucide-react';
 import type { DriveItem } from '../types/drive';
 import { useDriveStore } from '../store/useDriveStore';
+import { PRESET_TAGS } from '../lib/tags';
 import { t } from '../lib/i18n';
 import { backdropVariants, sheetVariants, TG_SPRING } from '../lib/motion';
 
@@ -25,6 +28,7 @@ export interface ContextMenuProps {
   onRename: (item: DriveItem) => void;
   onMove: (item: DriveItem) => void;
   onOpenFolder: (folderId: string) => void;
+  onShareEncrypted?: (item: DriveItem) => void;
 }
 
 function formatBytes(bytes: number): string {
@@ -42,6 +46,7 @@ export function ContextMenu({
   onRename,
   onMove,
   onOpenFolder,
+  onShareEncrypted,
 }: ContextMenuProps) {
   const {
     locale,
@@ -51,7 +56,9 @@ export function ContextMenu({
     setDetailsItemId,
     toggleSelectItem,
     toggleStar,
+    setItemTags,
     downloadItem,
+    downloadItemsAsZip,
     trashItem,
     restoreItem,
     permanentlyDeleteItem,
@@ -82,12 +89,13 @@ export function ContextMenu({
   };
 
   const displayName = item ? (vaultMetaMap[item.id]?.name ?? item.name) : '';
+  const itemTags = item ? (vaultMetaMap[item.id]?.tags ?? item.tags ?? []) : [];
   const isTrashed = Boolean(item?.trashedAt !== null);
   const isSelected = Boolean(item && selectedIds.includes(item.id));
 
   // Clamp desktop popover position inside viewport
-  const menuWidth = 236;
-  const menuHeight = 340;
+  const menuWidth = 248;
+  const menuHeight = 430;
   const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
   const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
   const left = position ? Math.max(12, Math.min(position.x, vw - menuWidth - 12)) : 12;
@@ -116,6 +124,27 @@ export function ContextMenu({
                 onClick={() => handleAction(() => downloadItem(item.id))}
               />
             </>
+          )}
+          <MenuRow
+            icon={<Archive className="w-4 h-4 text-sky-400" />}
+            label={t('action.downloadZip', locale)}
+            onClick={() =>
+              handleAction(async () => {
+                const count = await downloadItemsAsZip([item.id]);
+                showToast(
+                  count > 0
+                    ? t('zip.readyToast', locale, { count })
+                    : t('zip.emptyToast', locale),
+                );
+              })
+            }
+          />
+          {item.type === 'file' && onShareEncrypted && (
+            <MenuRow
+              icon={<ShieldCheck className="w-4 h-4 text-emerald-400" />}
+              label={t('action.shareEncrypted', locale)}
+              onClick={() => handleAction(() => onShareEncrypted(item))}
+            />
           )}
           <MenuRow
             icon={<Info className="w-4 h-4 text-indigo-400" />}
@@ -151,6 +180,39 @@ export function ContextMenu({
             label={t('action.rename', locale)}
             onClick={() => handleAction(() => onRename(item))}
           />
+          <div className="my-1.5 border-t border-slate-200/80 dark:border-white/10" />
+          <div className="px-3.5 py-1.5">
+            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1.5">
+              {t('tags.title', locale)}
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {PRESET_TAGS.map((tag) => {
+                const active = itemTags.includes(tag.id);
+                return (
+                  <button
+                    key={tag.id}
+                    type="button"
+                    onClick={() => {
+                      const next = active
+                        ? itemTags.filter((x) => x !== tag.id)
+                        : [...itemTags, tag.id];
+                      void setItemTags(item.id, next).catch((err) =>
+                        showToast(err instanceof Error ? err.message : String(err)),
+                      );
+                    }}
+                    className={`flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold border transition-all cursor-pointer ${
+                      active
+                        ? tag.pill
+                        : 'border-slate-200/80 dark:border-white/10 text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-white/10'
+                    }`}
+                  >
+                    <span className={`w-2 h-2 rounded-full ${tag.dot}`} />
+                    <span>{locale === 'tr' ? tag.labelTr : tag.labelEn}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
           <div className="my-1.5 border-t border-slate-200/80 dark:border-white/10" />
           <MenuRow
             icon={<Trash2 className="w-4 h-4" />}

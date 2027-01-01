@@ -9,6 +9,7 @@ import {
   FileText,
   Info,
   Loader2,
+  Pencil,
   RotateCcw,
   X,
   ZoomIn,
@@ -16,15 +17,37 @@ import {
 } from 'lucide-react';
 import { useDriveStore } from '../store/useDriveStore';
 import { t } from '../lib/i18n';
+import { getDaemonStreamUrl } from '../lib/daemonClient';
+import {
+  detectLanguageFromFilename,
+  isEditableTextFile,
+  tokenizeLine,
+  type TokenKind,
+} from '../lib/syntaxHighlight';
 import { backdropVariants, modalVariants, TG_SPRING } from '../lib/motion';
 
-export function MediaPreviewModal() {
+const TOKEN_CLASSES: Record<TokenKind, string> = {
+  keyword: 'text-sky-400 font-semibold',
+  string: 'text-emerald-300',
+  comment: 'text-slate-500 italic',
+  number: 'text-amber-300',
+  key: 'text-indigo-300',
+  heading: 'text-sky-300 font-bold',
+  plain: 'text-slate-200',
+};
+
+interface MediaPreviewModalProps {
+  onEditNote?: (target: { itemId: string; initialName: string; initialContent: string }) => void;
+}
+
+export function MediaPreviewModal({ onEditNote }: MediaPreviewModalProps = {}) {
   const {
     locale,
     previewItemId,
     index,
     activeSection,
     currentFolderId,
+    usingDaemonBridge,
     vaultKey,
     vaultMetaMap,
     setPreviewItemId,
@@ -48,7 +71,8 @@ export function MediaPreviewModal() {
   const isImage = mime.startsWith('image/');
   const isAudio = mime.startsWith('audio/');
   const isPdf = mime === 'application/pdf';
-  const isText = mime.startsWith('text/') || mime === 'application/json';
+  const isText = item ? isEditableTextFile(resolvedName, mime) : false;
+  const codeLang = item ? detectLanguageFromFilename(resolvedName, mime) : 'plain';
   const isWebVideo = mime === 'video/mp4' || mime === 'video/webm';
   const isVideo = mime.startsWith('video/');
 
@@ -136,6 +160,15 @@ export function MediaPreviewModal() {
       return;
     }
 
+    // In Desktop SSO mode, stream non-Vault web videos directly from the local cache-backed daemon (HTTP 206 Range)
+    if (isWebVideo && !item.isVault && usingDaemonBridge) {
+      const streamUrl = getDaemonStreamUrl(item.id);
+      if (streamUrl) {
+        setObjectUrl(streamUrl);
+        return;
+      }
+    }
+
     let cancelled = false;
     let createdUrl: string | null = null;
     setLoading(true);
@@ -166,7 +199,7 @@ export function MediaPreviewModal() {
       cancelled = true;
       if (createdUrl) URL.revokeObjectURL(createdUrl);
     };
-  }, [item, mime, isImage, isAudio, isPdf, isText, isVideo, isWebVideo, fetchItemBytes]);
+  }, [item, mime, isImage, isAudio, isPdf, isText, isVideo, isWebVideo, usingDaemonBridge, fetchItemBytes]);
 
   const handleCopyText = async () => {
     if (textContent === null) return;
@@ -241,6 +274,26 @@ export function MediaPreviewModal() {
                     </button>
                   )}
                 </div>
+              )}
+
+              {isText && textContent !== null && onEditNote && (
+                <motion.button
+                  type="button"
+                  whileTap={{ scale: 0.94 }}
+                  onClick={() => {
+                    const target = {
+                      itemId: item.id,
+                      initialName: resolvedName,
+                      initialContent: textContent,
+                    };
+                    setPreviewItemId(null);
+                    onEditNote(target);
+                  }}
+                  className="flex items-center gap-1.5 px-3 py-2 min-h-[38px] rounded-xl bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-400/30 text-indigo-200 text-xs font-semibold cursor-pointer"
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                  <span>{t('action.editNote', locale)}</span>
+                </motion.button>
               )}
 
               {isText && textContent !== null && (
@@ -363,9 +416,26 @@ export function MediaPreviewModal() {
                   className="w-full h-full max-w-4xl rounded-2xl bg-white shadow-2xl"
                 />
               ) : isText && textContent !== null ? (
-                <pre className="w-full max-w-3xl max-h-full overflow-auto p-5 rounded-2xl bg-slate-900 border border-white/10 text-xs sm:text-sm text-slate-200 whitespace-pre-wrap font-mono shadow-2xl">
-                  {textContent}
-                </pre>
+                <div className="w-full max-w-4xl max-h-full overflow-auto p-4 sm:p-5 rounded-2xl bg-[#0b1224] border border-white/10 text-xs sm:text-[13px] font-mono shadow-2xl">
+                  <div className="space-y-0.5">
+                    {textContent.split(/\r?\n/).map((line, lineIdx) => (
+                      <div key={lineIdx} className="flex gap-4 leading-relaxed">
+                        <span className="select-none text-slate-600 text-right w-8 shrink-0">
+                          {lineIdx + 1}
+                        </span>
+                        <span className="whitespace-pre-wrap break-words flex-1">
+                          {line === ''
+                            ? '\u00A0'
+                            : tokenizeLine(line, codeLang).map((tok, tokIdx) => (
+                                <span key={tokIdx} className={TOKEN_CLASSES[tok.kind]}>
+                                  {tok.text}
+                                </span>
+                              ))}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
               ) : (
                 <div className="text-center space-y-3 max-w-sm">
                   <div className="mx-auto w-14 h-14 rounded-2xl bg-white/10 flex items-center justify-center">

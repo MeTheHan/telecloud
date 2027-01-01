@@ -1,4 +1,4 @@
-name: Release Windows Installer
+name: Release Desktop Installers (Windows, macOS, Linux)
 
 on:
   push:
@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v1.1.0)'
+        description: 'Release tag (e.g. v1.2.0)'
         required: true
         type: string
 
@@ -15,9 +15,31 @@ permissions:
   contents: write
 
 jobs:
-  build-windows:
-    name: Build & Publish TeleCloud Windows Setup (.exe)
-    runs-on: windows-latest
+  build-installers:
+    name: Build ${{ matrix.label }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Windows (x64 .exe)
+            os: windows-latest
+            bundles: nsis
+            artifact: telecloud-windows
+            patterns: src-tauri/target/release/bundle/nsis/*-setup.exe
+          - label: macOS (Apple Silicon .dmg)
+            os: macos-latest
+            bundles: dmg
+            artifact: telecloud-macos
+            patterns: src-tauri/target/release/bundle/dmg/*.dmg
+          - label: Linux (x64 .AppImage & .deb)
+            os: ubuntu-22.04
+            bundles: appimage,deb
+            artifact: telecloud-linux
+            patterns: |
+              src-tauri/target/release/bundle/appimage/*.AppImage
+              src-tauri/target/release/bundle/deb/*.deb
+
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
 
@@ -32,46 +54,88 @@ jobs:
         with:
           workspaces: src-tauri
 
-      - name: Install dependencies
+      - name: Install Linux Tauri system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+
+      - name: Install npm dependencies
         run: npm ci
 
-      - name: Run test suite
-        run: npx vitest run --maxWorkers=2
-
-      - name: Build sidecar, frontend, and Windows NSIS installer
+      - name: Build sidecar & frontend
         env:
           VITE_TELEGRAM_API_ID: ${{ secrets.VITE_TELEGRAM_API_ID }}
           VITE_TELEGRAM_API_HASH: ${{ secrets.VITE_TELEGRAM_API_HASH }}
-        run: npm run tauri:build
+        run: |
+          npm run build:desktop-sidecar
+          npm run build
 
-      - name: Compute SHA-256 checksum & publish GitHub Release
-        shell: pwsh
+      - name: Run Rust unit tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Run TypeScript test suite (Windows runner)
+        if: runner.os == 'Windows'
+        run: npx vitest run --maxWorkers=2
+
+      - name: Build native installer
+        env:
+          VITE_TELEGRAM_API_ID: ${{ secrets.VITE_TELEGRAM_API_ID }}
+          VITE_TELEGRAM_API_HASH: ${{ secrets.VITE_TELEGRAM_API_HASH }}
+        run: npx --yes @tauri-apps/cli@2 build --bundles ${{ matrix.bundles }}
+
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.patterns }}
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release & SHA-256 Checksums
+    needs: build-installers
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all platform installers
+        uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt & publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          $tag = if ($env:INPUT_TAG) { $env:INPUT_TAG } else { "${{ github.ref_name }}" }
-          $exe = Get-ChildItem "src-tauri\target\release\bundle\nsis\*-setup.exe" | Select-Object -First 1
-          if (-not $exe) { throw "NSIS installer not found!" }
-          $hash = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash
-          $notes = @"
-          ## TeleCloud $tag — One-Click Windows Installer & Virtual T: Drive
+          set -euo pipefail
+          TAG="${INPUT_TAG:-$REF_NAME}"
+          mkdir -p release-flat
+          find release-artifacts -type f \( -name '*-setup.exe' -o -name '*.dmg' -o -name '*.AppImage' -o -name '*.deb' \) -exec cp -f {} release-flat/ \;
+          cd release-flat
+          ls -la
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
 
-          1. Download and run **$($exe.Name)** (no Admin permission, Node.js, or terminal required).
-          2. Sign in with your Telegram account.
-          3. Open **Virtual Drive (T:)** and click **Mount T: Drive**.
+          cat > /tmp/release-notes.md <<EOF
+          ## TeleCloud ${TAG} — Complete Cloud OS (Windows, macOS & Linux)
 
-          ### Checksum (SHA-256)
-          ```text
-          $hash  $($exe.Name)
-          ```
-          "@
-          $notesFile = Join-Path $env:RUNNER_TEMP "release-notes.md"
-          Set-Content -Path $notesFile -Value $notes -Encoding UTF8
+          Download the installer for your operating system below:
+          - **Windows:** \`*-setup.exe\` (no Admin permission, Node.js, or terminal required)
+          - **macOS (Apple Silicon):** \`*.dmg\` *(unsigned open-source build: Right-Click → Open on first launch)*
+          - **Linux:** \`*.AppImage\` or \`*.deb\`
 
-          $exists = gh release view $tag 2>$null
-          if ($LASTEXITCODE -eq 0) {
-            gh release upload $tag $exe.FullName --clobber
-          } else {
-            gh release create $tag $exe.FullName --title "TeleCloud $tag — Windows Setup & Virtual T: Drive" --notes-file $notesFile
-          }
+          ### SHA-256 Checksums
+          \`\`\`text
+          $(cat SHA256SUMS.txt)
+          \`\`\`
+          EOF
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" * --clobber
+          else
+            gh release create "$TAG" * \
+              --title "TeleCloud ${TAG} — Complete Cloud OS (Windows, macOS & Linux)" \
+              --notes-file /tmp/release-notes.md
+          fi

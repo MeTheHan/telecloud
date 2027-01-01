@@ -55,6 +55,11 @@ await build({
 // Copy the host's signed Node.js executable alongside the daemon bundle for zero-dependency execution
 const nodeSrc = process.execPath;
 const nodeExeName = process.platform === 'win32' ? 'node.exe' : 'node';
+const staleNodeName = process.platform === 'win32' ? 'node' : 'node.exe';
+const staleNodePath = path.join(resourcesDir, staleNodeName);
+if (fs.existsSync(staleNodePath)) {
+  fs.rmSync(staleNodePath, { force: true });
+}
 const nodeDest = path.join(resourcesDir, nodeExeName);
 
 const srcStat = fs.statSync(nodeSrc);
@@ -63,6 +68,9 @@ const destStat = destExists ? fs.statSync(nodeDest) : null;
 if (!destStat || destStat.size !== srcStat.size || destStat.mtimeMs !== srcStat.mtimeMs) {
   fs.copyFileSync(nodeSrc, nodeDest);
   fs.utimesSync(nodeDest, srcStat.atime, srcStat.mtime);
+}
+if (process.platform !== 'win32') {
+  fs.chmodSync(nodeDest, 0o755);
 }
 
 const bundleKb = (fs.statSync(outBundle).size / 1024).toFixed(1);

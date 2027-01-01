@@ -278,7 +278,7 @@ export function AuthScreen() {
           </AnimatePresence>
 
           <AnimatePresence mode="wait">
-            {tab === 'phone' ? (
+            {tab === 'phone' || authStep === 'password_required' ? (
               <motion.form
                 key={`phone-${authStep}`}
                 initial={{ opacity: 0, x: 12 }}
