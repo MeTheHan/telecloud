@@ -123,7 +123,7 @@ export function CommandPalette({ onOpenSettings }: CommandPaletteProps) {
     });
 
     if (filter === 'all') {
-      const quickActions: PaletteEntry[] = [
+      const allActions: PaletteEntry[] = [
         {
           id: 'act:media',
           kind: 'action',
@@ -189,7 +189,8 @@ export function CommandPalette({ onOpenSettings }: CommandPaletteProps) {
             onOpenSettings();
           },
         },
-      ].filter((a) => !q || a.label.toLowerCase().includes(q));
+      ];
+      const quickActions = allActions.filter((a) => !q || a.label.toLowerCase().includes(q));
 
       list.push(...quickActions);
     }

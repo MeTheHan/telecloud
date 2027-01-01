@@ -2,17 +2,19 @@ export interface CountryCodeOption {
   code: string;
   dialCode: string;
   label: string;
+  name: string;
 }
 
 export const COUNTRY_CODES: CountryCodeOption[] = [
-  { code: 'TR', dialCode: '+90', label: '🇹🇷 +90' },
-  { code: 'US', dialCode: '+1', label: '🇺🇸 +1' },
-  { code: 'GB', dialCode: '+44', label: '🇬🇧 +44' },
-  { code: 'DE', dialCode: '+49', label: '🇩🇪 +49' },
-  { code: 'AZ', dialCode: '+994', label: '🇦🇿 +994' },
-  { code: 'NL', dialCode: '+31', label: '🇳🇱 +31' },
-  { code: 'FR', dialCode: '+33', label: '🇫🇷 +33' },
-  { code: 'OTHER', dialCode: '+', label: '🌍 +' },
+  { code: 'TR', dialCode: '+90', label: 'TR +90', name: 'Türkiye / Turkey' },
+  { code: 'US', dialCode: '+1', label: 'US +1', name: 'ABD / United States' },
+  { code: 'GB', dialCode: '+44', label: 'GB +44', name: 'Birleşik Krallık / United Kingdom' },
+  { code: 'DE', dialCode: '+49', label: 'DE +49', name: 'Almanya / Germany' },
+  { code: 'AZ', dialCode: '+994', label: 'AZ +994', name: 'Azerbaycan / Azerbaijan' },
+  { code: 'NL', dialCode: '+31', label: 'NL +31', name: 'Hollanda / Netherlands' },
+  { code: 'FR', dialCode: '+33', label: 'FR +33', name: 'Fransa / France' },
+  { code: 'CA', dialCode: '+1', label: 'CA +1', name: 'Kanada / Canada' },
+  { code: 'OTHER', dialCode: '+', label: 'INTL +', name: 'Diğer / International' },
 ];
 
 /**

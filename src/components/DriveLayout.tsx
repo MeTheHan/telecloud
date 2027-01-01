@@ -300,7 +300,7 @@ export function DriveLayout() {
 
         {/* PWA Install Banner (mobile/desktop when installable) */}
         <AnimatePresence>
-          {(pwa.canInstall || pwa.showIosHint) && (
+          {pwa.showBanner && (
             <motion.div
               initial={{ height: 0, opacity: 0 }}
               animate={{ height: 'auto', opacity: 1 }}

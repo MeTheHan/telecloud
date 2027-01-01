@@ -1,22 +1,25 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   ArrowLeft,
+  Check,
   ChevronDown,
   ChevronUp,
   QrCode,
+  Search,
   ShieldCheck,
   Smartphone,
   Sparkles,
 } from 'lucide-react';
 import {
   getConfiguredApiCredentials,
+  getCustomApiCredentialsOnly,
   saveCustomApiCredentials,
   useDriveStore,
 } from '../store/useDriveStore';
 import { t } from '../lib/i18n';
-import { COUNTRY_CODES, normalizePhoneNumber } from '../lib/phone';
+import { COUNTRY_CODES, normalizePhoneNumber, type CountryCodeOption } from '../lib/phone';
 import { TG_SPRING, TG_SPRING_SOFT } from '../lib/motion';
 
 export function AuthScreen() {
@@ -35,18 +38,33 @@ export function AuthScreen() {
   } = useDriveStore();
 
   const [tab, setTab] = useState<'phone' | 'qr'>('phone');
-  const [dialCode, setDialCode] = useState('+90');
+  const [selectedCountry, setSelectedCountry] = useState<CountryCodeOption>(COUNTRY_CODES[0]);
+  const [countryPickerOpen, setCountryPickerOpen] = useState(false);
+  const [countryQuery, setCountryQuery] = useState('');
+  const countryPickerRef = useRef<HTMLDivElement>(null);
+
   const [phone, setPhone] = useState('');
   const [code, setCode] = useState('');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
 
   const [showAdvanced, setShowAdvanced] = useState(false);
-  const existingCreds = getConfiguredApiCredentials();
-  const [apiId, setApiId] = useState(existingCreds ? String(existingCreds.apiId) : '');
-  const [apiHash, setApiHash] = useState(existingCreds ? existingCreds.apiHash : '');
-  const [hasCreds, setHasCreds] = useState(Boolean(existingCreds));
+  const customOnly = getCustomApiCredentialsOnly();
+  const [apiId, setApiId] = useState(customOnly ? String(customOnly.apiId) : '');
+  const [apiHash, setApiHash] = useState(customOnly ? customOnly.apiHash : '');
+  const [hasCreds, setHasCreds] = useState(Boolean(getConfiguredApiCredentials()));
   const [qrImage, setQrImage] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!countryPickerOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (countryPickerRef.current && !countryPickerRef.current.contains(e.target as Node)) {
+        setCountryPickerOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    return () => window.removeEventListener('mousedown', onPointerDown);
+  }, [countryPickerOpen]);
 
   useEffect(() => {
     if (!qrUrl) {
@@ -66,6 +84,16 @@ export function AuthScreen() {
     };
   }, [qrUrl]);
 
+  const filteredCountries = COUNTRY_CODES.filter((c) => {
+    const q = countryQuery.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      c.code.toLowerCase().includes(q) ||
+      c.dialCode.toLowerCase().includes(q) ||
+      c.name.toLowerCase().includes(q)
+    );
+  });
+
   const handleSaveCreds = () => {
     const parsedId = Number(apiId);
     if (parsedId > 0 && apiHash.trim()) {
@@ -80,7 +108,7 @@ export function AuthScreen() {
     setBusy(true);
     try {
       if (authStep === 'idle') {
-        await startTelegramPhoneAuth(normalizePhoneNumber(phone, dialCode));
+        await startTelegramPhoneAuth(normalizePhoneNumber(phone, selectedCountry.dialCode));
       } else if (authStep === 'phone_code_required') {
         await submitTelegramCode(code.trim());
       } else if (authStep === 'password_required') {
@@ -152,14 +180,16 @@ export function AuthScreen() {
             type="button"
             whileTap={{ scale: 0.93 }}
             onClick={() => setLocale(locale === 'tr' ? 'en' : 'tr')}
-            className="text-xs font-semibold px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-slate-100 backdrop-blur transition cursor-pointer"
+            className="text-xs font-semibold px-3 py-1.5 min-h-[36px] rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-slate-100 backdrop-blur transition cursor-pointer"
           >
             {locale === 'tr' ? 'EN' : 'TR'}
           </motion.button>
         </div>
 
-        {/* Main Glass Card */}
-        <div className="rounded-[28px] bg-slate-900/75 border border-white/10 shadow-2xl shadow-black/50 p-6 sm:p-7 backdrop-blur-2xl">
+        {/* Main Glass Card with subtle top specular highlight */}
+        <div className="relative rounded-[28px] bg-slate-900/78 border border-white/12 shadow-2xl shadow-black/60 p-6 sm:p-7 backdrop-blur-2xl">
+          <div className="pointer-events-none absolute inset-x-8 top-0 h-px bg-gradient-to-r from-transparent via-sky-400/50 to-transparent" />
+
           <div className="flex items-center justify-between gap-2">
             <h1 className="text-2xl font-bold tracking-tight text-white">{t('auth.title', locale)}</h1>
             {authStep !== 'idle' && (
@@ -191,32 +221,8 @@ export function AuthScreen() {
             )}
           </AnimatePresence>
 
-          {/* Demo Mode CTA */}
-          <div className="mt-5">
-            <motion.button
-              type="button"
-              disabled={busy}
-              whileHover={{ y: -1 }}
-              whileTap={{ scale: 0.97 }}
-              onClick={handleDemo}
-              className="w-full flex items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-sky-500 via-blue-500 to-indigo-500 hover:from-sky-400 hover:to-indigo-400 text-white font-semibold py-3 px-4 shadow-lg shadow-sky-500/25 transition cursor-pointer disabled:opacity-50"
-            >
-              <Sparkles className="w-4 h-4" />
-              {t('auth.demoButton', locale)}
-            </motion.button>
-            <p className="mt-1.5 text-center text-xs text-slate-400">{t('auth.demoHint', locale)}</p>
-          </div>
-
-          <div className="my-5 flex items-center gap-3">
-            <div className="h-px flex-1 bg-white/10" />
-            <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-widest">
-              Telegram
-            </span>
-            <div className="h-px flex-1 bg-white/10" />
-          </div>
-
-          {/* Telegram-style sliding spring pill tabs */}
-          <div className="relative grid grid-cols-2 gap-1 p-1 rounded-2xl bg-slate-950/80 border border-white/10">
+          {/* Primary Telegram Auth Tabs */}
+          <div className="mt-5 relative grid grid-cols-2 gap-1 p-1 rounded-2xl bg-slate-950/80 border border-white/10">
             {(['phone', 'qr'] as const).map((modeKey) => {
               const active = tab === modeKey;
               return (
@@ -224,7 +230,7 @@ export function AuthScreen() {
                   key={modeKey}
                   type="button"
                   onClick={() => setTab(modeKey)}
-                  className={`relative z-10 flex items-center justify-center gap-1.5 py-2 rounded-xl text-sm font-medium transition-colors cursor-pointer ${
+                  className={`relative z-10 flex items-center justify-center gap-1.5 py-2.5 min-h-[42px] rounded-xl text-sm font-medium transition-colors cursor-pointer ${
                     active ? 'text-white' : 'text-slate-400 hover:text-slate-200'
                   }`}
                 >
@@ -281,32 +287,93 @@ export function AuthScreen() {
                       {t('auth.phoneLabel', locale)}
                     </label>
                     <div className="flex gap-2">
-                      <select
-                        aria-label="Country code"
-                        value={dialCode}
-                        onChange={(e) => setDialCode(e.target.value)}
-                        className="rounded-2xl bg-slate-950/80 border border-white/10 px-2.5 py-3 text-sm text-white focus:outline-none focus:border-sky-400"
-                      >
-                        {COUNTRY_CODES.map((c) => (
-                          <option key={c.code} value={c.dialCode} className="bg-slate-900">
-                            {c.label}
-                          </option>
-                        ))}
-                      </select>
+                      {/* Custom Searchable Country Picker */}
+                      <div ref={countryPickerRef} className="relative">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCountryPickerOpen((o) => !o);
+                            setCountryQuery('');
+                          }}
+                          aria-expanded={countryPickerOpen}
+                          aria-haspopup="listbox"
+                          className="h-full min-h-[46px] flex items-center gap-1.5 rounded-2xl bg-slate-950/85 border border-white/12 hover:border-sky-400/50 px-3 py-2.5 text-sm font-semibold text-white transition cursor-pointer whitespace-nowrap"
+                        >
+                          <span>{selectedCountry.label}</span>
+                          <ChevronDown
+                            className={`w-3.5 h-3.5 text-slate-400 transition-transform ${
+                              countryPickerOpen ? 'rotate-180' : ''
+                            }`}
+                          />
+                        </button>
+
+                        <AnimatePresence>
+                          {countryPickerOpen && (
+                            <motion.div
+                              initial={{ opacity: 0, y: 6, scale: 0.96 }}
+                              animate={{ opacity: 1, y: 0, scale: 1 }}
+                              exit={{ opacity: 0, y: 4, scale: 0.96 }}
+                              transition={TG_SPRING}
+                              className="absolute left-0 top-full mt-2 z-40 w-64 rounded-2xl bg-slate-900/98 backdrop-blur-2xl border border-white/15 shadow-2xl overflow-hidden"
+                            >
+                              <div className="flex items-center gap-2 px-3 py-2 border-b border-white/10">
+                                <Search className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                <input
+                                  autoFocus
+                                  type="text"
+                                  value={countryQuery}
+                                  onChange={(e) => setCountryQuery(e.target.value)}
+                                  placeholder={t('auth.searchCountry', locale)}
+                                  className="w-full bg-transparent text-xs text-white placeholder:text-slate-500 outline-none"
+                                />
+                              </div>
+                              <div role="listbox" className="max-h-52 overflow-y-auto p-1">
+                                {filteredCountries.map((c) => {
+                                  const active = c.code === selectedCountry.code;
+                                  return (
+                                    <button
+                                      key={c.code}
+                                      type="button"
+                                      role="option"
+                                      aria-selected={active}
+                                      onClick={() => {
+                                        setSelectedCountry(c);
+                                        setCountryPickerOpen(false);
+                                      }}
+                                      className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-xs transition cursor-pointer ${
+                                        active
+                                          ? 'bg-sky-500/20 text-sky-200 font-semibold'
+                                          : 'text-slate-200 hover:bg-white/10'
+                                      }`}
+                                    >
+                                      <span className="truncate">{c.name}</span>
+                                      <span className="flex items-center gap-1 font-mono text-sky-300 shrink-0">
+                                        {c.dialCode}
+                                        {active && <Check className="w-3.5 h-3.5" />}
+                                      </span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </motion.div>
+                          )}
+                        </AnimatePresence>
+                      </div>
+
                       <input
                         type="tel"
                         required
                         value={phone}
                         onChange={(e) => setPhone(e.target.value)}
                         placeholder={t('auth.phonePlaceholder', locale)}
-                        className="flex-1 min-w-0 rounded-2xl bg-slate-950/80 border border-white/10 px-4 py-3 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-sky-400 focus:ring-2 focus:ring-sky-500/20 transition"
+                        className="flex-1 min-w-0 min-h-[46px] rounded-2xl bg-slate-950/85 border border-white/12 px-4 py-3 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-sky-400 focus:ring-2 focus:ring-sky-500/25 transition"
                       />
                     </div>
-                    <p className="mt-1.5 text-[11px] text-slate-400 leading-relaxed">
-                      {t('auth.phoneHint', locale)}
+                    <p className="mt-1.5 text-[11px] text-slate-400">
+                      {t('auth.phoneHintShort', locale)}
                       {phone.trim().length >= 6 && (
                         <span className="ml-1.5 inline-block rounded-md bg-sky-500/15 px-1.5 py-0.5 font-mono text-sky-300">
-                          {normalizePhoneNumber(phone, dialCode)}
+                          {normalizePhoneNumber(phone, selectedCountry.dialCode)}
                         </span>
                       )}
                     </p>
@@ -326,7 +393,7 @@ export function AuthScreen() {
                       value={code}
                       onChange={(e) => setCode(e.target.value)}
                       placeholder={t('auth.codePlaceholder', locale)}
-                      className="w-full rounded-2xl bg-slate-950/80 border border-white/10 px-4 py-3 text-center text-lg tracking-[0.35em] font-semibold text-white placeholder:text-slate-500 placeholder:tracking-normal focus:outline-none focus:border-sky-400 focus:ring-2 focus:ring-sky-500/20 transition"
+                      className="w-full rounded-2xl bg-slate-950/85 border border-white/12 px-4 py-3 text-center text-lg tracking-[0.35em] font-semibold text-white placeholder:text-slate-500 placeholder:tracking-normal focus:outline-none focus:border-sky-400 focus:ring-2 focus:ring-sky-500/25 transition"
                     />
                   </div>
                 )}
@@ -343,16 +410,18 @@ export function AuthScreen() {
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
                       placeholder={t('auth.passwordPlaceholder', locale)}
-                      className="w-full rounded-2xl bg-slate-950/80 border border-white/10 px-4 py-3 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-sky-400 focus:ring-2 focus:ring-sky-500/20 transition"
+                      className="w-full rounded-2xl bg-slate-950/85 border border-white/12 px-4 py-3 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-sky-400 focus:ring-2 focus:ring-sky-500/25 transition"
                     />
                   </div>
                 )}
 
+                {/* Primary Telegram CTA — signature gradient */}
                 <motion.button
                   type="submit"
                   disabled={busy || !hasCreds}
+                  whileHover={{ y: -1 }}
                   whileTap={{ scale: 0.97 }}
-                  className="w-full rounded-2xl bg-white/10 hover:bg-white/15 border border-white/10 text-white font-semibold py-3 text-sm transition disabled:opacity-40 cursor-pointer"
+                  className="w-full min-h-[46px] rounded-2xl bg-gradient-to-r from-sky-500 via-blue-500 to-indigo-500 hover:from-sky-400 hover:to-indigo-400 text-white font-semibold py-3 text-sm shadow-lg shadow-sky-500/25 transition disabled:opacity-40 cursor-pointer"
                 >
                   {busy
                     ? '...'
@@ -392,9 +461,10 @@ export function AuthScreen() {
                   <motion.button
                     type="button"
                     disabled={busy || !hasCreds}
+                    whileHover={{ y: -1 }}
                     whileTap={{ scale: 0.97 }}
                     onClick={handleQrStart}
-                    className="w-full rounded-2xl bg-white/10 hover:bg-white/15 border border-white/10 text-white font-semibold py-3 text-sm transition disabled:opacity-40 cursor-pointer"
+                    className="w-full min-h-[46px] rounded-2xl bg-gradient-to-r from-sky-500 via-blue-500 to-indigo-500 hover:from-sky-400 hover:to-indigo-400 text-white font-semibold py-3 text-sm shadow-lg shadow-sky-500/25 transition disabled:opacity-40 cursor-pointer"
                   >
                     {t('auth.qrStart', locale)}
                   </motion.button>
@@ -403,7 +473,30 @@ export function AuthScreen() {
             )}
           </AnimatePresence>
 
-          {/* Collapsible Advanced Credentials */}
+          {/* Secondary Demo Mode Glass CTA */}
+          <div className="my-5 flex items-center gap-3">
+            <div className="h-px flex-1 bg-white/10" />
+            <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-widest">
+              Demo
+            </span>
+            <div className="h-px flex-1 bg-white/10" />
+          </div>
+
+          <div>
+            <motion.button
+              type="button"
+              disabled={busy}
+              whileTap={{ scale: 0.97 }}
+              onClick={handleDemo}
+              className="w-full min-h-[44px] flex items-center justify-center gap-2 rounded-2xl bg-white/[0.07] hover:bg-white/[0.12] border border-white/12 text-slate-100 font-semibold py-2.5 px-4 text-sm transition cursor-pointer disabled:opacity-50"
+            >
+              <Sparkles className="w-4 h-4 text-sky-400" />
+              {t('auth.demoButton', locale)}
+            </motion.button>
+            <p className="mt-1.5 text-center text-[11px] text-slate-400">{t('auth.demoHint', locale)}</p>
+          </div>
+
+          {/* Collapsible Advanced Credentials (never pre-fills built-in env credentials) */}
           <div className="mt-5 pt-4 border-t border-white/10">
             <button
               type="button"
@@ -424,6 +517,11 @@ export function AuthScreen() {
                   className="overflow-hidden"
                 >
                   <div className="mt-3 space-y-2.5">
+                    {hasCreds && !customOnly && (
+                      <div className="rounded-xl bg-emerald-500/12 border border-emerald-500/25 px-3 py-2 text-[11px] text-emerald-300">
+                        {t('settings.builtInActive', locale)}
+                      </div>
+                    )}
                     <p className="text-xs text-slate-500">{t('settings.advancedDesc', locale)}</p>
                     <input
                       type="text"
@@ -433,7 +531,7 @@ export function AuthScreen() {
                       className="w-full rounded-xl bg-slate-950/80 border border-white/10 px-3 py-2 text-xs text-white"
                     />
                     <input
-                      type="text"
+                      type="password"
                       value={apiHash}
                       onChange={(e) => setApiHash(e.target.value)}
                       placeholder={t('settings.advancedApiHash', locale)}
