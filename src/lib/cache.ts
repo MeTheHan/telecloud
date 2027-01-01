@@ -94,6 +94,11 @@ export async function loadSession(): Promise<string | null> {
   return typeof value === 'string' ? value : null;
 }
 
+export async function clearSession(): Promise<void> {
+  const db = await getDb();
+  await db.delete('meta', 'session');
+}
+
 export async function clearAllCache(): Promise<void> {
   const db = await getDb();
   await db.clear('meta');

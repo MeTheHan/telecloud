@@ -1,8 +1,9 @@
+import * as fsSync from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as http from 'node:http';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import type { TeleCloudIndex, TelegramTransport, TelegramUser } from '../../src/types/drive';
+import type { DriveItem, TeleCloudIndex, TelegramTransport, TelegramUser } from '../../src/types/drive';
 import { unlockVault } from '../../src/lib/crypto';
 import { createEmptyIndex, mergeIndexes } from '../../src/lib/indexSync';
 import { normalizePhoneNumber } from '../../src/lib/phone';
@@ -92,6 +93,18 @@ function readJsonBody<T>(req: http.IncomingMessage): Promise<T> {
   });
 }
 
+function readRawBody(req: http.IncomingMessage): Promise<Uint8Array> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (c) => chunks.push(Buffer.from(c)));
+    req.on('end', () => {
+      const buf = Buffer.concat(chunks);
+      resolve(new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength));
+    });
+    req.on('error', reject);
+  });
+}
+
 function sendJson(res: http.ServerResponse, status: number, payload: unknown): void {
   const body = JSON.stringify(payload);
   res.writeHead(status, {
@@ -111,6 +124,13 @@ export class TeleCloudDaemon {
   private prefs: DesktopPrefs = { autoMount: false, preferredDriveLetter: 'T' };
   private transport: TelegramTransport | null;
   private pendingAuthTransport: TelegramTransport | null = null;
+  private pendingQrState: {
+    status: 'waiting' | 'password_required' | 'authenticated' | 'error';
+    url: string | null;
+    error: string | null;
+    passwordResolver: ((pwd: string) => void) | null;
+    donePromise: Promise<void> | null;
+  } | null = null;
   private index: TeleCloudIndex;
   private user: TelegramUser | null = null;
   private authenticated = false;
@@ -344,7 +364,14 @@ export class TeleCloudDaemon {
     if (origin && isAllowedOrigin(origin)) {
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-TeleCloud-Token');
+      res.setHeader(
+        'Access-Control-Allow-Headers',
+        'Content-Type, X-TeleCloud-Token, X-Filename, X-Caption, Range',
+      );
+      res.setHeader(
+        'Access-Control-Expose-Headers',
+        'Content-Range, Accept-Ranges, Content-Length',
+      );
     }
 
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
@@ -358,7 +385,7 @@ export class TeleCloudDaemon {
         sendJson(res, 403, { error: 'Forbidden origin' });
         return;
       }
-      await this.handleControlApi(req, res, url.pathname);
+      await this.handleControlApi(req, res, url.pathname, url);
       return;
     }
 
@@ -403,14 +430,152 @@ export class TeleCloudDaemon {
     res.end();
   }
 
+  private async ensureStreamableFile(item: DriveItem): Promise<string> {
+    if (!this.transport) throw new Error('Not signed in');
+    const cacheKey = `stream:${item.id}:${item.updatedAt}`;
+    const cachedPath = this.cache.getPath(cacheKey);
+    if (cachedPath && fsSync.existsSync(cachedPath)) {
+      return cachedPath;
+    }
+
+    const sortedChunks = [...item.chunks].sort((a, b) => a.partIndex - b.partIndex);
+    const parts: Uint8Array[] = [];
+    let totalBytes = 0;
+    for (const chunk of sortedChunks) {
+      const bytes = await this.transport.downloadFile({ messageId: chunk.messageId });
+      parts.push(bytes);
+      totalBytes += bytes.byteLength;
+    }
+
+    const merged = new Uint8Array(totalBytes);
+    let offset = 0;
+    for (const part of parts) {
+      merged.set(part, offset);
+      offset += part.byteLength;
+    }
+
+    if (totalBytes <= this.cache.getStats().maxBytes) {
+      return await this.cache.putBuffer(cacheKey, merged, 'clean');
+    }
+
+    const tmpPath = path.join(os.tmpdir(), `telecloud-stream-${item.id}.bin`);
+    await fs.writeFile(tmpPath, merged);
+    return tmpPath;
+  }
+
+  private async handleStreamRequest(
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+    itemId: string,
+    url: URL,
+  ): Promise<void> {
+    const queryToken = String(url.searchParams.get('token') ?? '').trim();
+    const headerToken = String(req.headers['x-telecloud-token'] ?? '').trim();
+    if (queryToken !== this.token && headerToken !== this.token) {
+      sendJson(res, 401, { error: 'Missing or invalid stream token' });
+      return;
+    }
+    if (!this.authenticated || !this.transport) {
+      sendJson(res, 503, { error: 'TeleCloud daemon not signed in' });
+      return;
+    }
+
+    const item = this.index.items.find(
+      (i) => i.id === itemId && i.type === 'file' && i.trashedAt === null,
+    );
+    if (!item) {
+      sendJson(res, 404, { error: 'File not found' });
+      return;
+    }
+    if (item.isVault) {
+      sendJson(res, 403, { error: 'Vault files cannot be streamed over unencrypted HTTP' });
+      return;
+    }
+
+    const filePath = await this.ensureStreamableFile(item);
+    const stat = await fs.stat(filePath);
+    const totalSize = stat.size;
+    const contentType = item.mimeType || 'application/octet-stream';
+    const rangeHeader = req.headers.range;
+
+    if (!rangeHeader) {
+      res.writeHead(200, {
+        'Content-Type': contentType,
+        'Content-Length': totalSize,
+        'Accept-Ranges': 'bytes',
+        'Cache-Control': 'private, max-age=60',
+      });
+      if (totalSize === 0) {
+        res.end();
+        return;
+      }
+      await new Promise<void>((resolve, reject) => {
+        const stream = fsSync.createReadStream(filePath);
+        stream.on('error', reject);
+        stream.on('end', resolve);
+        stream.pipe(res);
+      });
+      return;
+    }
+
+    const match = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim());
+    if (!match) {
+      res.writeHead(416, { 'Content-Range': `bytes */${totalSize}` });
+      res.end();
+      return;
+    }
+
+    let start = match[1] ? Number(match[1]) : 0;
+    let end = match[2] ? Number(match[2]) : totalSize - 1;
+    if (!match[1] && match[2]) {
+      // Suffix byte range: bytes=-500
+      const suffix = Number(match[2]);
+      start = Math.max(0, totalSize - suffix);
+      end = totalSize - 1;
+    }
+    if (
+      !Number.isFinite(start) ||
+      !Number.isFinite(end) ||
+      start < 0 ||
+      end >= totalSize ||
+      start > end
+    ) {
+      res.writeHead(416, { 'Content-Range': `bytes */${totalSize}` });
+      res.end();
+      return;
+    }
+
+    const chunkSize = end - start + 1;
+    res.writeHead(206, {
+      'Content-Type': contentType,
+      'Content-Range': `bytes ${start}-${end}/${totalSize}`,
+      'Accept-Ranges': 'bytes',
+      'Content-Length': chunkSize,
+      'Cache-Control': 'private, max-age=60',
+    });
+    await new Promise<void>((resolve, reject) => {
+      const stream = fsSync.createReadStream(filePath, { start, end });
+      stream.on('error', reject);
+      stream.on('end', resolve);
+      stream.pipe(res);
+    });
+  }
+
   private async handleControlApi(
     req: http.IncomingMessage,
     res: http.ServerResponse,
     pathname: string,
+    url: URL,
   ): Promise<void> {
     const method = (req.method ?? 'GET').toUpperCase();
 
     try {
+      if (method === 'GET' && pathname.startsWith('/_telecloud/stream/')) {
+        const itemId = decodeURIComponent(pathname.slice('/_telecloud/stream/'.length));
+        await this.handleStreamRequest(req, res, itemId, url);
+        return;
+      }
+
       if (method === 'GET' && pathname === '/_telecloud/status') {
         const mount = await this.mountManager!.getStatus();
         const activePlatform = this.opts.platform ?? process.platform;
@@ -524,6 +689,20 @@ export class TeleCloudDaemon {
 
       if (method === 'POST' && pathname === '/_telecloud/auth/password') {
         const body = await readJsonBody<{ password?: string }>(req);
+        if (this.pendingQrState?.passwordResolver) {
+          const resolvePwd = this.pendingQrState.passwordResolver;
+          this.pendingQrState.passwordResolver = null;
+          resolvePwd(String(body.password ?? ''));
+          if (this.pendingQrState.donePromise) {
+            await this.pendingQrState.donePromise;
+          }
+          if (this.pendingQrState?.status === 'error') {
+            sendJson(res, 400, { error: this.pendingQrState.error ?? '2FA failed' });
+            return;
+          }
+          sendJson(res, 200, { step: 'authenticated', mode: this.transport?.mode ?? 'telegram', user: this.user });
+          return;
+        }
         if (!this.pendingAuthTransport) {
           sendJson(res, 400, { error: 'No pending 2FA authentication' });
           return;
@@ -534,6 +713,180 @@ export class TeleCloudDaemon {
         await this.initializeTransport(live, { resetIndex: true });
         await this.persistSession(live.getSessionString());
         sendJson(res, 200, { step: 'authenticated', mode: live.mode, user: this.user });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/_telecloud/auth/session') {
+        const body = await readJsonBody<{ session?: string }>(req);
+        const sessionStr = String(body.session ?? '').trim();
+        if (!sessionStr) {
+          sendJson(res, 400, { error: 'Session string required' });
+          return;
+        }
+        const live = this.createLiveTransport();
+        await this.initializeTransport(live, { session: sessionStr, resetIndex: true });
+        await this.persistSession(live.getSessionString() || sessionStr);
+        sendJson(res, 200, { authenticated: true, mode: live.mode, user: this.user });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/_telecloud/auth/qr/start') {
+        if (this.pendingAuthTransport) {
+          await this.pendingAuthTransport.disconnect().catch(() => {});
+        }
+        const live = this.createLiveTransport();
+        this.pendingAuthTransport = live;
+        const qrState = {
+          status: 'waiting' as 'waiting' | 'password_required' | 'authenticated' | 'error',
+          url: null as string | null,
+          error: null as string | null,
+          passwordResolver: null as ((pwd: string) => void) | null,
+          donePromise: null as Promise<void> | null,
+        };
+        this.pendingQrState = qrState;
+
+        let resolveFirstUrl: (() => void) | null = null;
+        const firstUrlPromise = new Promise<void>((r) => {
+          resolveFirstUrl = r;
+          setTimeout(r, 300);
+        });
+
+        qrState.donePromise = live
+          .startQrAuth(
+            (qrUrl) => {
+              qrState.url = qrUrl;
+              if (resolveFirstUrl) {
+                resolveFirstUrl();
+                resolveFirstUrl = null;
+              }
+            },
+            () =>
+              new Promise<string>((resolve) => {
+                qrState.status = 'password_required';
+                qrState.passwordResolver = resolve;
+              }),
+          )
+          .then(async () => {
+            this.pendingAuthTransport = null;
+            await this.initializeTransport(live, { resetIndex: true });
+            await this.persistSession(live.getSessionString());
+            qrState.status = 'authenticated';
+          })
+          .catch((err) => {
+            this.pendingAuthTransport = null;
+            qrState.status = 'error';
+            qrState.error = err instanceof Error ? err.message : String(err);
+            if (resolveFirstUrl) {
+              resolveFirstUrl();
+              resolveFirstUrl = null;
+            }
+          });
+
+        await firstUrlPromise;
+        sendJson(res, 200, {
+          status: qrState.status,
+          qrUrl: qrState.url,
+          error: qrState.error,
+        });
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/_telecloud/auth/qr/status') {
+        const s = this.pendingQrState;
+        sendJson(res, 200, {
+          status: s?.status ?? 'idle',
+          qrUrl: s?.url ?? null,
+          error: s?.error ?? null,
+          user: s?.status === 'authenticated' ? this.user : null,
+        });
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/_telecloud/bridge/index') {
+        if (!this.authenticated || !this.transport) {
+          sendJson(res, 401, { error: 'Daemon not authenticated' });
+          return;
+        }
+        if (url.searchParams.get('refresh') === '1') {
+          await this.pullAndMerge();
+        }
+        sendJson(res, 200, { index: this.index, user: this.user, mode: this.transport.mode });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/_telecloud/bridge/index/save') {
+        if (!this.authenticated || !this.transport) {
+          sendJson(res, 401, { error: 'Daemon not authenticated' });
+          return;
+        }
+        const body = await readJsonBody<{ index?: TeleCloudIndex }>(req);
+        if (!body.index) {
+          sendJson(res, 400, { error: 'index payload required' });
+          return;
+        }
+        this.index = mergeIndexes(this.index, body.index);
+        if (body.index.vaultConfig && !this.index.vaultConfig) {
+          this.index = { ...this.index, vaultConfig: body.index.vaultConfig };
+        }
+        await this.pullMergePush();
+        sendJson(res, 200, { ok: true, updatedAt: this.index.updatedAt });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/_telecloud/bridge/upload') {
+        if (!this.authenticated || !this.transport) {
+          sendJson(res, 401, { error: 'Daemon not authenticated' });
+          return;
+        }
+        const data = await readRawBody(req);
+        const filename = decodeURIComponent(String(req.headers['x-filename'] ?? 'file.bin'));
+        const caption = decodeURIComponent(String(req.headers['x-caption'] ?? ''));
+        const uploaded = await this.transport.uploadFile({ data, filename, caption });
+        sendJson(res, 200, uploaded);
+        return;
+      }
+
+      if (method === 'GET' && pathname.startsWith('/_telecloud/bridge/download/')) {
+        if (!this.authenticated || !this.transport) {
+          sendJson(res, 401, { error: 'Daemon not authenticated' });
+          return;
+        }
+        const msgId = Number(pathname.slice('/_telecloud/bridge/download/'.length));
+        if (!Number.isFinite(msgId) || msgId <= 0) {
+          sendJson(res, 400, { error: 'Invalid messageId' });
+          return;
+        }
+        const bytes = await this.transport.downloadFile({ messageId: msgId });
+        const buf = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+        res.writeHead(200, {
+          'Content-Type': 'application/octet-stream',
+          'Content-Length': buf.byteLength,
+        });
+        res.end(buf);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/_telecloud/bridge/delete') {
+        if (!this.authenticated || !this.transport) {
+          sendJson(res, 401, { error: 'Daemon not authenticated' });
+          return;
+        }
+        const body = await readJsonBody<{ messageIds?: number[] }>(req);
+        const ids = Array.isArray(body.messageIds) ? body.messageIds.map(Number).filter(Number.isFinite) : [];
+        if (ids.length > 0) {
+          await this.transport.deleteMessages(ids);
+        }
+        sendJson(res, 200, { ok: true });
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/_telecloud/bridge/messages') {
+        if (!this.authenticated || !this.transport) {
+          sendJson(res, 401, { error: 'Daemon not authenticated' });
+          return;
+        }
+        const messages = await this.transport.listChannelMessages();
+        sendJson(res, 200, { messages });
         return;
       }
 
@@ -548,6 +901,7 @@ export class TeleCloudDaemon {
           await this.pendingAuthTransport.disconnect().catch(() => {});
           this.pendingAuthTransport = null;
         }
+        this.pendingQrState = null;
         await this.deleteSavedSession();
         await this.cache.clearClean();
         this.davServer = null;

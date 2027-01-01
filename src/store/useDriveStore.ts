@@ -15,11 +15,19 @@ import type {
 } from '../types/drive';
 import {
   clearAllCache,
+  clearSession,
   loadCachedIndex,
   loadSession,
   saveCachedIndex,
   saveSession,
 } from '../lib/cache';
+import {
+  isTauriDesktop,
+  logoutDaemonTelegram,
+  migrateSessionToDaemon,
+  waitForDesktopDaemon,
+} from '../lib/daemonClient';
+import { DaemonBridgeTransport } from '../lib/telegram/daemonTransport';
 import {
   PBKDF2_ITERATIONS,
   createVaultConfig,
@@ -389,6 +397,8 @@ export const useDriveStore = create<DriveStoreState>((set, get) => {
     if (session && transport.mode === 'telegram') {
       await saveSession(session);
       setSavedSessionFlag(user);
+    } else if (transport instanceof DaemonBridgeTransport) {
+      setSavedSessionFlag(user);
     }
 
     set({
@@ -505,6 +515,37 @@ export const useDriveStore = create<DriveStoreState>((set, get) => {
     },
 
     restoreSession: async () => {
+      // Unified Desktop Single Sign-On: daemon owns the single Telegram session
+      if (isTauriDesktop()) {
+        const daemonStatus = await waitForDesktopDaemon(4000);
+        if (daemonStatus) {
+          if (daemonStatus.authenticated && daemonStatus.mode === 'telegram') {
+            await clearSession().catch(() => {});
+            const bridge = new DaemonBridgeTransport(daemonStatus.user);
+            await bindTransport(bridge);
+            return;
+          }
+          // Seamless v1.1.0 -> v1.2.0 migration: move WebView IndexedDB session into daemon
+          const legacySession = await loadSession();
+          if (legacySession && daemonStatus.hasApiCredentials) {
+            try {
+              const migrated = await migrateSessionToDaemon(legacySession);
+              if (migrated.authenticated) {
+                await clearSession().catch(() => {});
+                const bridge = new DaemonBridgeTransport(migrated.user);
+                await bindTransport(bridge);
+                return;
+              }
+            } catch {
+              // Expired legacy session -> fall through cleanly to AuthScreen
+            }
+          }
+          setSavedSessionFlag(null);
+          set({ isRestoringSession: false });
+          return;
+        }
+      }
+
       const creds = getConfiguredApiCredentials();
       const savedSession = await loadSession();
       if (!savedSession) {
@@ -564,14 +605,32 @@ export const useDriveStore = create<DriveStoreState>((set, get) => {
     },
 
     startTelegramPhoneAuth: async (phone) => {
+      set({ authError: null });
+      const normalized = normalizePhoneNumber(phone);
+
+      if (isTauriDesktop()) {
+        const daemonStatus = await waitForDesktopDaemon(3000);
+        if (daemonStatus?.hasApiCredentials) {
+          const bridge = new DaemonBridgeTransport();
+          activeTransport = bridge;
+          try {
+            await bridge.startPhoneAuth(normalized);
+            set({ authStep: 'phone_code_required' });
+            return;
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            set({ authError: msg });
+            throw err;
+          }
+        }
+      }
+
       const creds = getConfiguredApiCredentials();
       if (!creds) {
         const msg = t('auth.setupBanner', get().locale);
         set({ authError: msg });
         throw new Error(msg);
       }
-      set({ authError: null });
-      const normalized = normalizePhoneNumber(phone);
       const transport = new GramJsTransport(creds);
       activeTransport = transport;
       try {
@@ -621,13 +680,39 @@ export const useDriveStore = create<DriveStoreState>((set, get) => {
     },
 
     startTelegramQrAuth: async () => {
+      set({ authError: null, authStep: 'qr_waiting', qrUrl: null });
+
+      if (isTauriDesktop()) {
+        const daemonStatus = await waitForDesktopDaemon(3000);
+        if (daemonStatus?.hasApiCredentials) {
+          const bridge = new DaemonBridgeTransport();
+          activeTransport = bridge;
+          try {
+            await bridge.startQrAuth(
+              (url) => set({ qrUrl: url }),
+              () =>
+                new Promise<string>((resolve) => {
+                  pendingQrPasswordResolver = resolve;
+                  set({ authStep: 'password_required', qrUrl: null });
+                }),
+            );
+            await bindTransport(bridge);
+            return;
+          } catch (err) {
+            pendingQrPasswordResolver = null;
+            const msg = err instanceof Error ? err.message : String(err);
+            set({ authError: msg, authStep: 'idle', qrUrl: null });
+            throw err;
+          }
+        }
+      }
+
       const creds = getConfiguredApiCredentials();
       if (!creds) {
         const msg = t('auth.setupBanner', get().locale);
-        set({ authError: msg });
+        set({ authError: msg, authStep: 'idle' });
         throw new Error(msg);
       }
-      set({ authError: null, authStep: 'qr_waiting', qrUrl: null });
       const transport = new GramJsTransport(creds);
       activeTransport = transport;
       try {
@@ -662,6 +747,9 @@ export const useDriveStore = create<DriveStoreState>((set, get) => {
       if (activeTransport) {
         await activeTransport.disconnect();
         activeTransport = null;
+      }
+      if (isTauriDesktop()) {
+        await logoutDaemonTelegram().catch(() => {});
       }
       clearAllThumbnails();
       await clearAllCache();
