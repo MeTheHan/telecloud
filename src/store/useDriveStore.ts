@@ -44,6 +44,7 @@ import {
 } from '../lib/indexSync';
 import { GramJsTransport } from '../lib/telegram/gramJsTransport';
 import { MockTelegramTransport } from '../lib/telegram/mockTransport';
+import { clearAllThumbnails, clearVaultThumbnails } from '../lib/thumbnails';
 import { TransferQueue } from '../lib/transferQueue';
 
 const CUSTOM_CREDS_KEY = 'telecloud:customApiCreds';
@@ -642,6 +643,7 @@ export const useDriveStore = create<DriveStoreState>((set, get) => {
         await activeTransport.disconnect();
         activeTransport = null;
       }
+      clearAllThumbnails();
       await clearAllCache();
       setSavedSessionFlag(null);
       set({
@@ -687,7 +689,10 @@ export const useDriveStore = create<DriveStoreState>((set, get) => {
       await hydrateVaultMetadata(masterKey, get().index.items);
     },
 
-    lockVault: () => set({ vaultKey: null, vaultMetaMap: {} }),
+    lockVault: () => {
+      clearVaultThumbnails();
+      set({ vaultKey: null, vaultMetaMap: {} });
+    },
 
     createFolder: async (name) => {
       assertOnline();
