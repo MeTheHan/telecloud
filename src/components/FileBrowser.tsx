@@ -8,6 +8,7 @@ import {
   ChevronRight,
   Folder,
   FolderPlus,
+  FolderUp,
   Info,
   LayoutGrid,
   List,
@@ -22,6 +23,11 @@ import {
 import type { DriveItem, SortField } from '../types/drive';
 import { useDriveStore } from '../store/useDriveStore';
 import { getBreadcrumbs, searchItems } from '../lib/indexSync';
+import {
+  extractFilesFromDataTransfer,
+  extractFilesFromFileList,
+  TELECLOUD_DRAG_MIME,
+} from '../lib/folderUpload';
 import { t } from '../lib/i18n';
 import {
   backdropVariants,
@@ -61,14 +67,20 @@ export function FileBrowser() {
     renameItem,
     moveItem,
     batchMove,
+    trashItem,
+    batchTrash,
     emptyTrash,
     uploadFiles,
+    uploadFolderEntries,
     showToast,
   } = useDriveStore();
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const folderInputRef = useRef<HTMLInputElement>(null);
   const dragDepthRef = useRef(0);
   const [isDragging, setIsDragging] = useState(false);
+  const [focusedIndex, setFocusedIndex] = useState<number>(-1);
+  const [dropListTargetId, setDropListTargetId] = useState<string | null>(null);
   const [folderModalOpen, setFolderModalOpen] = useState(false);
   const [folderName, setFolderName] = useState('');
   const [renamingId, setRenamingId] = useState<string | null>(null);
@@ -142,7 +154,23 @@ export function FileBrowser() {
 
   const orderedIds = useMemo(() => visibleItems.map((i) => i.id), [visibleItems]);
 
-  // Keyboard shortcuts: Ctrl+A select all, Escape clear selection (gated on topmost overlay)
+  useEffect(() => {
+    setFocusedIndex(-1);
+  }, [activeSection, currentFolderId, searchQuery]);
+
+  // Listen for Ctrl+K CommandPalette quick actions (Upload Files, Upload Folder, New Folder)
+  useEffect(() => {
+    const onQuickAction = (e: Event) => {
+      const detail = (e as CustomEvent<string>).detail;
+      if (detail === 'upload-files') fileInputRef.current?.click();
+      else if (detail === 'upload-folder') folderInputRef.current?.click();
+      else if (detail === 'new-folder') setFolderModalOpen(true);
+    };
+    window.addEventListener('telecloud:quick-action', onQuickAction);
+    return () => window.removeEventListener('telecloud:quick-action', onQuickAction);
+  }, []);
+
+  // Keyboard navigation & shortcuts: Arrow keys, Enter, Delete, Ctrl+A, Escape
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -172,17 +200,57 @@ export function FileBrowser() {
           e.preventDefault();
           selectAll(orderedIds);
         }
-      } else if (e.key === 'Escape' && selectedIds.length > 0) {
-        clearSelection();
+        return;
+      }
+      if (e.key === 'Escape') {
+        if (selectedIds.length > 0) clearSelection();
+        setFocusedIndex(-1);
+        return;
+      }
+      if (visibleItems.length === 0) return;
+
+      if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+        e.preventDefault();
+        setFocusedIndex((prev) => (prev < 0 ? 0 : Math.min(visibleItems.length - 1, prev + 1)));
+      } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        setFocusedIndex((prev) => (prev <= 0 ? 0 : prev - 1));
+      } else if (e.key === 'Enter' && focusedIndex >= 0 && visibleItems[focusedIndex]) {
+        e.preventDefault();
+        const focused = visibleItems[focusedIndex];
+        if (focused.trashedAt === null) {
+          if (focused.type === 'folder') setCurrentFolderId(focused.id);
+          else setPreviewItemId(focused.id);
+        }
+      } else if (e.key === 'Delete' && activeSection !== 'trash') {
+        if (selectedIds.length > 0) {
+          e.preventDefault();
+          void batchTrash(selectedIds).catch((err) =>
+            showToast(err instanceof Error ? err.message : String(err)),
+          );
+        } else if (focusedIndex >= 0 && visibleItems[focusedIndex]) {
+          e.preventDefault();
+          void trashItem(visibleItems[focusedIndex].id).catch((err) =>
+            showToast(err instanceof Error ? err.message : String(err)),
+          );
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     orderedIds,
-    selectedIds.length,
+    visibleItems,
+    focusedIndex,
+    selectedIds,
+    activeSection,
     selectAll,
     clearSelection,
+    setCurrentFolderId,
+    setPreviewItemId,
+    batchTrash,
+    trashItem,
+    showToast,
     menuState,
     folderModalOpen,
     renamingId,
@@ -296,6 +364,49 @@ export function FileBrowser() {
     }
   };
 
+  const handleFolderFilesSelected = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    try {
+      const entries = extractFilesFromFileList(files);
+      const res = await uploadFolderEntries(entries);
+      if (res.fileCount > 0 && res.rootFolderName) {
+        showToast(
+          t('drive.folderUploadStarted', locale, {
+            name: res.rootFolderName,
+            count: res.fileCount,
+          }),
+        );
+      }
+    } catch (err) {
+      handleError(err);
+    }
+  };
+
+  const handleDropOntoFolder = async (draggedId: string, targetFolderId: string) => {
+    const targetFolder = index.items.find((i) => i.id === targetFolderId);
+    if (!targetFolder || targetFolder.type !== 'folder') return;
+    const idsToMove =
+      selectedIds.length > 0 && selectedIds.includes(draggedId)
+        ? selectedIds.filter((id) => id !== targetFolderId)
+        : [draggedId];
+    if (idsToMove.length === 0) return;
+    try {
+      if (idsToMove.length === 1) {
+        await moveItem(idsToMove[0], targetFolderId);
+      } else {
+        await batchMove(idsToMove, targetFolderId);
+      }
+      showToast(
+        t('drive.movedToFolder', locale, {
+          count: idsToMove.length,
+          folder: getDisplayName(targetFolder),
+        }),
+      );
+    } catch (err) {
+      handleError(err);
+    }
+  };
+
   const canUploadHere = activeSection === 'files' || activeSection === 'vault';
   const selectionMode = selectedIds.length > 0;
 
@@ -334,34 +445,58 @@ export function FileBrowser() {
       <ArrowUpDown className="w-3 h-3 opacity-35" />
     );
 
+  const isExternalFileDrag = (e: React.DragEvent) =>
+    !e.dataTransfer.types.includes(TELECLOUD_DRAG_MIME) &&
+    e.dataTransfer.types.includes('Files');
+
   return (
     <div
       className="relative h-full flex flex-col"
       onDragEnter={(e) => {
-        if (!canUploadHere) return;
+        if (!canUploadHere || !isExternalFileDrag(e)) return;
         e.preventDefault();
         dragDepthRef.current++;
         setIsDragging(true);
       }}
       onDragOver={(e) => {
-        if (!canUploadHere) return;
+        if (!canUploadHere || !isExternalFileDrag(e)) return;
         e.preventDefault();
       }}
       onDragLeave={(e) => {
-        if (!canUploadHere) return;
+        if (!canUploadHere || !isExternalFileDrag(e)) return;
         e.preventDefault();
         dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
         if (dragDepthRef.current === 0) setIsDragging(false);
       }}
       onDrop={(e) => {
-        if (!canUploadHere) return;
+        if (!canUploadHere || !isExternalFileDrag(e)) return;
         e.preventDefault();
         dragDepthRef.current = 0;
         setIsDragging(false);
-        void handleFilesSelected(e.dataTransfer.files);
+        void extractFilesFromDataTransfer(e.dataTransfer).then(async (entries) => {
+          if (entries.length === 0) return;
+          const hasFolders = entries.some((en) => en.relativePath.includes('/'));
+          try {
+            if (hasFolders) {
+              const res = await uploadFolderEntries(entries);
+              if (res.fileCount > 0 && res.rootFolderName) {
+                showToast(
+                  t('drive.folderUploadStarted', locale, {
+                    name: res.rootFolderName,
+                    count: res.fileCount,
+                  }),
+                );
+              }
+            } else {
+              await uploadFiles(entries.map((en) => en.file));
+            }
+          } catch (err) {
+            handleError(err);
+          }
+        });
       }}
     >
-      {/* Hidden File Input */}
+      {/* Hidden File & Folder Inputs */}
       <input
         ref={fileInputRef}
         type="file"
@@ -369,6 +504,17 @@ export function FileBrowser() {
         className="hidden"
         onChange={(e) => {
           void handleFilesSelected(e.target.files);
+          e.target.value = '';
+        }}
+      />
+      <input
+        ref={folderInputRef}
+        type="file"
+        multiple
+        {...({ webkitdirectory: '', directory: '' } as React.InputHTMLAttributes<HTMLInputElement>)}
+        className="hidden"
+        onChange={(e) => {
+          void handleFolderFilesSelected(e.target.files);
           e.target.value = '';
         }}
       />
@@ -440,7 +586,7 @@ export function FileBrowser() {
 
           {/* Desktop Upload & New Folder (hidden on mobile where unified + FAB lives) */}
           {canUploadHere && (
-            <div className="hidden md:flex items-center gap-2">
+            <div className="hidden md:flex items-center gap-1.5">
               <motion.button
                 type="button"
                 whileTap={{ scale: 0.95 }}
@@ -449,6 +595,15 @@ export function FileBrowser() {
               >
                 <FolderPlus className="w-4 h-4" />
                 <span>{t('drive.newFolder', locale)}</span>
+              </motion.button>
+              <motion.button
+                type="button"
+                whileTap={{ scale: 0.95 }}
+                onClick={() => folderInputRef.current?.click()}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-200/80 dark:bg-white/10 hover:bg-slate-200 dark:hover:bg-white/15 text-xs font-semibold transition-colors cursor-pointer"
+              >
+                <FolderUp className="w-4 h-4 text-indigo-400" />
+                <span>{t('drive.uploadFolder', locale)}</span>
               </motion.button>
               <motion.button
                 type="button"
@@ -641,10 +796,14 @@ export function FileBrowser() {
                   mime={getDisplayMime(item)}
                   folderChildCount={folderChildCounts.get(item.id) ?? 0}
                   selected={selectedIds.includes(item.id)}
+                  focused={idx === focusedIndex}
                   selectionMode={selectionMode}
                   onActivate={() => handleActivateItem(item)}
                   onSelect={(e) => handleItemSelect(item.id, e)}
                   onOpenMenu={(pos) => setMenuState({ item, pos })}
+                  onDropItemOntoFolder={(draggedId, folderId) =>
+                    void handleDropOntoFolder(draggedId, folderId)
+                  }
                 />
               ))}
             </AnimatePresence>
@@ -712,10 +871,12 @@ export function FileBrowser() {
             </div>
 
             <div className="divide-y divide-slate-200/70 dark:divide-white/5">
-              {visibleItems.map((item) => {
+              {visibleItems.map((item, idx) => {
                 const name = getDisplayName(item);
                 const mime = getDisplayMime(item);
                 const isSelected = selectedIds.includes(item.id);
+                const isRowDropTarget = dropListTargetId === item.id;
+                const canDropRow = item.type === 'folder' && item.trashedAt === null;
                 const typeLabel =
                   item.type === 'folder'
                     ? t('drive.folderType', locale)
@@ -724,6 +885,32 @@ export function FileBrowser() {
                 return (
                   <div
                     key={item.id}
+                    draggable={item.trashedAt === null}
+                    onDragStart={(e) => {
+                      e.dataTransfer.setData(TELECLOUD_DRAG_MIME, item.id);
+                      e.dataTransfer.effectAllowed = 'move';
+                    }}
+                    onDragOver={(e) => {
+                      if (!canDropRow) return;
+                      if (e.dataTransfer.types.includes(TELECLOUD_DRAG_MIME)) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setDropListTargetId(item.id);
+                      }
+                    }}
+                    onDragLeave={() => {
+                      if (dropListTargetId === item.id) setDropListTargetId(null);
+                    }}
+                    onDrop={(e) => {
+                      if (!canDropRow) return;
+                      const draggedId = e.dataTransfer.getData(TELECLOUD_DRAG_MIME);
+                      setDropListTargetId(null);
+                      if (draggedId && draggedId !== item.id) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        void handleDropOntoFolder(draggedId, item.id);
+                      }
+                    }}
                     onClick={(e) => {
                       if (e.ctrlKey || e.metaKey || e.shiftKey || selectionMode) {
                         handleItemSelect(item.id, e);
@@ -736,9 +923,13 @@ export function FileBrowser() {
                       setMenuState({ item, pos: { x: e.clientX, y: e.clientY } });
                     }}
                     className={`group flex sm:grid sm:grid-cols-[36px_minmax(0,1fr)_120px_96px_110px_44px] items-center gap-2.5 sm:gap-2 px-3.5 py-2.5 transition-colors cursor-pointer ${
-                      isSelected
-                        ? 'bg-sky-500/10'
-                        : 'hover:bg-slate-100/70 dark:hover:bg-white/[0.04]'
+                      isRowDropTarget
+                        ? 'bg-sky-500/20 ring-1 ring-inset ring-sky-400'
+                        : isSelected
+                          ? 'bg-sky-500/10'
+                          : idx === focusedIndex
+                            ? 'bg-sky-500/[0.08] ring-1 ring-inset ring-sky-400/50'
+                            : 'hover:bg-slate-100/70 dark:hover:bg-white/[0.04]'
                     }`}
                   >
                     <button
@@ -834,6 +1025,21 @@ export function FileBrowser() {
                 >
                   <FolderPlus className="w-4 h-4 text-sky-500" />
                   <span>{t('drive.newFolder', locale)}</span>
+                </motion.button>
+                <motion.button
+                  type="button"
+                  initial={{ opacity: 0, y: 12, scale: 0.9 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: 8, scale: 0.9 }}
+                  transition={TG_SPRING}
+                  onClick={() => {
+                    setFabOpen(false);
+                    folderInputRef.current?.click();
+                  }}
+                  className="flex items-center gap-2 px-4 py-2.5 min-h-[44px] rounded-2xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-white/15 shadow-xl text-xs font-semibold text-slate-900 dark:text-white cursor-pointer"
+                >
+                  <FolderUp className="w-4 h-4 text-emerald-500" />
+                  <span>{t('drive.uploadFolder', locale)}</span>
                 </motion.button>
                 <motion.button
                   type="button"

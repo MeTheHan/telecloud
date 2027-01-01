@@ -98,4 +98,35 @@ describe('Faz 3 File Views: FileBrowser, MediaGalleryView, RecentView', () => {
     expect(screen.getByText('Hosgeldiniz.txt')).toBeInTheDocument();
     expect(screen.getByText('TeleCloud-Kapak.svg')).toBeInTheDocument();
   });
+
+  it('FileBrowser supports keyboard ArrowRight + Enter to open folder and drag-to-folder drop', async () => {
+    render(<FileBrowser />);
+    // ArrowRight focuses first item (sorted: Belgelerim folder), Enter enters that folder
+    fireEvent.keyDown(window, { key: 'ArrowRight' });
+    fireEvent.keyDown(window, { key: 'Enter' });
+
+    await waitFor(() => {
+      expect(useDriveStore.getState().currentFolderId).not.toBe('root');
+    });
+
+    // Return to root via breadcrumb button and test dropping Hosgeldiniz.txt onto Belgelerim folder
+    fireEvent.click(screen.getByRole('button', { name: 'Ana Klasör' }));
+    const txt = useDriveStore.getState().index.items.find((i) => i.name === 'Hosgeldiniz.txt')!;
+    const folder = useDriveStore.getState().index.items.find((i) => i.name === 'Belgelerim')!;
+    const folderLabel = await screen.findByText('Belgelerim');
+    const folderCard = folderLabel.closest('[draggable="true"]')!;
+
+    fireEvent.drop(folderCard, {
+      dataTransfer: {
+        types: ['application/x-telecloud-item'],
+        getData: (type: string) => (type === 'application/x-telecloud-item' ? txt.id : ''),
+      },
+    });
+
+    await waitFor(() => {
+      expect(useDriveStore.getState().index.items.find((i) => i.id === txt.id)?.parentId).toBe(
+        folder.id,
+      );
+    });
+  });
 });

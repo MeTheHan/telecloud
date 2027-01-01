@@ -30,6 +30,7 @@ import {
   type VaultItemMetadata,
 } from '../lib/crypto';
 import { detectDownloadStrategy, saveBytesToDevice } from '../lib/downloadHelper';
+import type { FileWithRelativePath } from '../lib/folderUpload';
 import { DEFAULT_LOCALE, t } from '../lib/i18n';
 import { normalizePhoneNumber } from '../lib/phone';
 import {
@@ -209,7 +210,7 @@ export interface DriveStoreState {
   unlockVaultSession: (password: string) => Promise<void>;
   lockVault: () => void;
 
-  createFolder: (name: string) => Promise<string>;
+  createFolder: (name: string, parentIdOverride?: string) => Promise<string>;
   renameItem: (itemId: string, newName: string) => Promise<void>;
   moveItem: (itemId: string, newParentId: string) => Promise<void>;
   toggleStar: (itemId: string) => Promise<void>;
@@ -223,6 +224,9 @@ export interface DriveStoreState {
   batchPermanentDelete: (ids: string[]) => Promise<void>;
   emptyTrash: () => Promise<{ deletedCount: number; skippedLockedVaultCount: number }>;
   uploadFiles: (files: FileList | File[]) => Promise<void>;
+  uploadFolderEntries: (
+    entries: FileWithRelativePath[],
+  ) => Promise<{ fileCount: number; rootFolderName: string | null }>;
   downloadItem: (itemId: string) => Promise<void>;
   fetchItemBytes: (itemId: string) => Promise<Uint8Array>;
   pauseTransfer: (jobId: string) => void;
@@ -706,7 +710,7 @@ export const useDriveStore = create<DriveStoreState>((set, get) => {
       });
     },
 
-    createFolder: async (name) => {
+    createFolder: async (name, parentIdOverride) => {
       assertOnline();
       const trimmed = name.trim();
       if (!trimmed) throw new Error('Folder name required');
@@ -733,7 +737,7 @@ export const useDriveStore = create<DriveStoreState>((set, get) => {
         id,
         type: 'folder',
         name: storedName,
-        parentId: get().currentFolderId,
+        parentId: parentIdOverride ?? get().currentFolderId,
         size: 0,
         mimeType: 'inode/directory',
         createdAt: now,
@@ -1013,6 +1017,70 @@ export const useDriveStore = create<DriveStoreState>((set, get) => {
           vaultKey,
         });
       }
+    },
+
+    uploadFolderEntries: async (entries) => {
+      assertOnline();
+      if (!activeQueue || entries.length === 0) {
+        return { fileCount: 0, rootFolderName: null };
+      }
+      const isVault = get().activeSection === 'vault';
+      const vaultKey = get().vaultKey ?? undefined;
+      const baseParentId = get().currentFolderId;
+      const folderCache = new Map<string, string>();
+      let rootFolderName: string | null = null;
+
+      const ensureNestedFolder = async (segments: string[]): Promise<string> => {
+        let parentId = baseParentId;
+        let keyPath = '';
+        for (const rawSeg of segments) {
+          const seg = rawSeg.trim();
+          if (!seg) continue;
+          if (!rootFolderName) rootFolderName = seg;
+          keyPath = keyPath ? `${keyPath}/${seg}` : seg;
+          const cachedId = folderCache.get(keyPath);
+          if (cachedId) {
+            parentId = cachedId;
+            continue;
+          }
+          const metaMap = get().vaultMetaMap;
+          const existing = get().index.items.find(
+            (i) =>
+              i.type === 'folder' &&
+              i.trashedAt === null &&
+              i.isVault === isVault &&
+              i.parentId === parentId &&
+              (metaMap[i.id]?.name ?? i.name).toLowerCase() === seg.toLowerCase(),
+          );
+          if (existing) {
+            folderCache.set(keyPath, existing.id);
+            parentId = existing.id;
+          } else {
+            const newId = await get().createFolder(seg, parentId);
+            folderCache.set(keyPath, newId);
+            parentId = newId;
+          }
+        }
+        return parentId;
+      };
+
+      for (const entry of entries) {
+        const parts = entry.relativePath.split('/').filter(Boolean);
+        const dirParts = parts.slice(0, -1);
+        const leafName = parts[parts.length - 1] ?? entry.file.name;
+        const targetParentId =
+          dirParts.length > 0 ? await ensureNestedFolder(dirParts) : baseParentId;
+        activeQueue.enqueueUpload({
+          file: entry.file,
+          name: leafName,
+          mimeType: entry.file.type || 'application/octet-stream',
+          parentId: targetParentId,
+          isVault,
+          vaultKey,
+        });
+      }
+
+      return { fileCount: entries.length, rootFolderName };
     },
 
     downloadItem: async (itemId) => {
