@@ -38,7 +38,7 @@ describe('In-App Update Checker', () => {
       }),
     } as Response);
 
-    const update = await checkForAppUpdate('1.1.0');
+    const update = await checkForAppUpdate('1.1.0', 'windows');
     expect(update).not.toBeNull();
     expect(update?.version).toBe('1.2.0');
     expect(update?.downloadUrl).toContain('TeleCloud_1.2.0_x64-setup.exe');
@@ -46,7 +46,7 @@ describe('In-App Update Checker', () => {
 
     dismissUpdateVersion('1.2.0');
     expect(isUpdateDismissed('1.2.0')).toBe(true);
-    expect(await checkForAppUpdate('1.1.0')).toBeNull();
+    expect(await checkForAppUpdate('1.1.0', 'windows')).toBeNull();
   });
 
   it('selects OS-appropriate installer asset (.dmg on macOS, .AppImage on Linux)', async () => {
