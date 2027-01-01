@@ -17,6 +17,7 @@ import {
 import {
   clearDaemonCache,
   fetchDaemonStatus,
+  isTauriDesktop,
   logoutDaemonTelegram,
   mountVirtualDrive,
   setDaemonCacheLimit,
@@ -71,29 +72,46 @@ export function VirtualDrivePanel() {
     }
   }, []);
 
+  const isDesktopApp = isTauriDesktop();
+
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  // Inside TeleCloud Desktop (.exe), auto-poll until the embedded sidecar finishes booting
+  useEffect(() => {
+    if (!isDesktopApp || status) return;
+    const timer = setInterval(() => {
+      void refresh();
+    }, 500);
+    return () => clearInterval(timer);
+  }, [isDesktopApp, status, refresh]);
 
   if (!status) {
     return (
       <div className="flex-1 flex items-center justify-center p-6">
         <div className="max-w-md rounded-[28px] bg-white dark:bg-slate-900/85 border border-slate-200 dark:border-white/10 p-6 text-center space-y-3 shadow-xl">
-          <HardDrive className="w-10 h-10 mx-auto text-sky-500" />
-          <h2 className="text-lg font-bold">{t('vdrive.title', locale)}</h2>
+          <HardDrive
+            className={`w-10 h-10 mx-auto text-sky-500 ${isDesktopApp ? 'animate-pulse' : ''}`}
+          />
+          <h2 className="text-lg font-bold">
+            {isDesktopApp ? t('vdrive.startingTitle', locale) : t('vdrive.title', locale)}
+          </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-            {t('vdrive.offlineDaemonHint', locale)}
+            {isDesktopApp ? t('vdrive.startingDesc', locale) : t('vdrive.offlineDaemonHint', locale)}
           </p>
-          <code className="block rounded-xl bg-slate-100 dark:bg-slate-950 px-3 py-2 text-xs font-mono text-sky-600 dark:text-sky-400">
-            npm run drive:daemon
-          </code>
+          {!isDesktopApp && (
+            <code className="block rounded-xl bg-slate-100 dark:bg-slate-950 px-3 py-2 text-xs font-mono text-sky-600 dark:text-sky-400">
+              npm run drive:daemon
+            </code>
+          )}
           <motion.button
             type="button"
             whileTap={{ scale: 0.96 }}
             onClick={() => void refresh()}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-sky-600 text-white text-xs font-semibold cursor-pointer"
+            className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[42px] rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold cursor-pointer"
           >
-            <RefreshCw className="w-3.5 h-3.5" />
+            <RefreshCw className={`w-3.5 h-3.5 ${isDesktopApp ? 'animate-spin' : ''}`} />
             {t('vdrive.retry', locale)}
           </motion.button>
         </div>

@@ -71,6 +71,16 @@ describe('Faz 2 review regression fixes', () => {
       expect(rootOpt.headers.dav).toContain('1, 2');
       const rootProp = await httpReq(port, 'PROPFIND', '/', { headers: { Depth: '0' } });
       expect(rootProp.status).toBe(207);
+
+      // Tauri 2 Windows WebView2 HTTPS scheme origin must be allowed while foreign origins stay blocked
+      const tauriHttps = await httpReq(port, 'GET', '/_telecloud/status', {
+        headers: { Origin: 'https://tauri.localhost' },
+      });
+      expect(tauriHttps.status).toBe(200);
+      const foreignOrigin = await httpReq(port, 'GET', '/_telecloud/status', {
+        headers: { Origin: 'https://evil.example.com' },
+      });
+      expect(foreignOrigin.status).toBe(403);
     } finally {
       await daemon.stop();
     }
