@@ -26,6 +26,7 @@ import {
   submitDaemonPhoneCode,
   triggerDaemonSync,
   unmountVirtualDrive,
+  updateDaemonPrefs,
   type DesktopDaemonStatus,
 } from '../lib/daemonClient';
 import { t } from '../lib/i18n';
@@ -137,6 +138,34 @@ export function VirtualDrivePanel() {
         nextMount.mounted
           ? t('vdrive.mountedToast', locale, { letter: nextMount.driveLetter ?? selectedLetter })
           : t('vdrive.unmountedToast', locale),
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleTogglePref = async (patch: {
+    autostart?: boolean;
+    autoMount?: boolean;
+    preferredDriveLetter?: string;
+  }) => {
+    setBusy(true);
+    try {
+      const updated = await updateDaemonPrefs({
+        ...patch,
+        preferredDriveLetter: patch.preferredDriveLetter ?? selectedLetter,
+      });
+      setStatus((prev) =>
+        prev
+          ? {
+              ...prev,
+              autostart: updated.autostart,
+              autoMount: updated.autoMount,
+              preferredDriveLetter: updated.preferredDriveLetter,
+            }
+          : prev,
       );
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err));
@@ -498,6 +527,69 @@ export function VirtualDrivePanel() {
             <span>{t('vdrive.vaultDiskNote', locale)}</span>
           </div>
         </div>
+
+        {/* Startup & Auto-Mount Controls (Windows Desktop) */}
+        {mount.platform === 'win32' && (
+          <div className="rounded-[28px] bg-white dark:bg-slate-900/85 border border-slate-200/80 dark:border-white/10 p-6 shadow-xl space-y-4">
+            <h3 className="font-bold text-sm text-slate-900 dark:text-white">
+              {t('vdrive.startupTitle', locale)}
+            </h3>
+
+            <label className="flex items-center justify-between gap-4 cursor-pointer">
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                  {t('vdrive.autostartLabel', locale)}
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  {t('vdrive.autostartDesc', locale)}
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={Boolean(status.autostart)}
+                disabled={busy}
+                onClick={() => void handleTogglePref({ autostart: !status.autostart })}
+                className={`relative w-11 h-6 rounded-full transition-colors shrink-0 cursor-pointer disabled:opacity-50 ${
+                  status.autostart ? 'bg-sky-500' : 'bg-slate-300 dark:bg-slate-700'
+                }`}
+              >
+                <span
+                  className={`block w-5 h-5 rounded-full bg-white shadow-sm transform transition-transform ${
+                    status.autostart ? 'translate-x-5.5' : 'translate-x-0.5'
+                  }`}
+                />
+              </button>
+            </label>
+
+            <label className="flex items-center justify-between gap-4 cursor-pointer pt-2 border-t border-slate-200/70 dark:border-white/10">
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                  {t('vdrive.autoMountLabel', locale)}
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  {t('vdrive.autoMountDesc', locale)}
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={Boolean(status.autoMount)}
+                disabled={busy}
+                onClick={() => void handleTogglePref({ autoMount: !status.autoMount })}
+                className={`relative w-11 h-6 rounded-full transition-colors shrink-0 cursor-pointer disabled:opacity-50 ${
+                  status.autoMount ? 'bg-sky-500' : 'bg-slate-300 dark:bg-slate-700'
+                }`}
+              >
+                <span
+                  className={`block w-5 h-5 rounded-full bg-white shadow-sm transform transition-transform ${
+                    status.autoMount ? 'translate-x-5.5' : 'translate-x-0.5'
+                  }`}
+                />
+              </button>
+            </label>
+          </div>
+        )}
 
         {/* Transparent Unlimited Storage & Privacy Explainer */}
         <div className="rounded-[24px] bg-white dark:bg-slate-900/75 border border-slate-200/80 dark:border-white/10 p-5 space-y-2.5 shadow-lg">

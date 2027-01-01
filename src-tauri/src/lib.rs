@@ -101,6 +101,10 @@ fn spawn_embedded_daemon(app: &tauri::AppHandle) -> Option<Child> {
         .stdout(Stdio::null())
         .stderr(open_daemon_log());
 
+    if let Ok(exe) = std::env::current_exe() {
+        cmd.env("TELECLOUD_APP_EXE", strip_windows_verbatim_prefix(exe));
+    }
+
     #[cfg(target_os = "windows")]
     {
         cmd.creation_flags(CREATE_NO_WINDOW);

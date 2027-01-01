@@ -11,6 +11,14 @@ import { MockTelegramTransport } from '../../src/lib/telegram/mockTransport';
 import { LocalDiskCache, type CacheStats } from './diskCache';
 import { MountManager, type ExecCommandFn, type MountStatus } from './mountManager';
 import { TeleCloudWebDavServer } from './webdavServer';
+import {
+  getWindowsAutostartEnabled,
+  loadDesktopPrefs,
+  resolveTeleCloudExePath,
+  saveDesktopPrefs,
+  setWindowsAutostartEnabled,
+  type DesktopPrefs,
+} from './autostart';
 
 export const DEFAULT_DAEMON_PORT = 47821;
 const DEFAULT_SYNC_INTERVAL_MS = 15_000;
@@ -20,6 +28,8 @@ export interface DaemonOptions {
   cacheDir?: string;
   cacheMaxBytes?: number;
   sessionFile?: string;
+  prefsFile?: string;
+  appExePath?: string;
   apiCredentials?: GramJsCredentials | null;
   createTelegramTransport?: (creds: GramJsCredentials) => TelegramTransport;
   transport?: TelegramTransport;
@@ -39,6 +49,9 @@ export interface DaemonStatusPayload {
   lastSyncedAt: number | null;
   vaultUnlocked: boolean;
   mountVault: boolean;
+  autostart: boolean;
+  autoMount: boolean;
+  preferredDriveLetter: string;
   token: string;
   mount: MountStatus;
   cache: CacheStats;
@@ -92,7 +105,10 @@ export class TeleCloudDaemon {
   private readonly opts: DaemonOptions;
   private readonly cache: LocalDiskCache;
   private readonly sessionFile: string;
+  private readonly prefsFile: string;
+  private readonly appExePath: string;
   private readonly token: string;
+  private prefs: DesktopPrefs = { autoMount: false, preferredDriveLetter: 'T' };
   private transport: TelegramTransport | null;
   private pendingAuthTransport: TelegramTransport | null = null;
   private index: TeleCloudIndex;
@@ -116,6 +132,8 @@ export class TeleCloudDaemon {
     const baseDir = path.join(process.env.LOCALAPPDATA ?? os.tmpdir(), 'TeleCloud');
     this.cache = new LocalDiskCache(opts.cacheDir ?? path.join(baseDir, 'cache'), opts.cacheMaxBytes);
     this.sessionFile = opts.sessionFile ?? path.join(baseDir, 'session.txt');
+    this.prefsFile = opts.prefsFile ?? path.join(baseDir, 'desktop-prefs.json');
+    this.appExePath = opts.appExePath ?? resolveTeleCloudExePath();
     this.transport = opts.transport ?? null;
     this.index = createEmptyIndex(opts.deviceId ?? `desktop-${os.hostname()}`);
     this.token = globalThis.crypto.randomUUID();
@@ -283,6 +301,12 @@ export class TeleCloudDaemon {
       execCommand: this.opts.execCommand,
     });
 
+    this.prefs = await loadDesktopPrefs(this.prefsFile);
+    const activePlatform = this.opts.platform ?? process.platform;
+    if (this.prefs.autoMount && this.authenticated && activePlatform === 'win32') {
+      await this.mountManager.mount(this.prefs.preferredDriveLetter).catch(() => {});
+    }
+
     const intervalMs = this.opts.syncIntervalMs ?? DEFAULT_SYNC_INTERVAL_MS;
     this.syncTimer = setInterval(() => {
       void this.pullAndMerge().catch(() => {});
@@ -389,6 +413,11 @@ export class TeleCloudDaemon {
     try {
       if (method === 'GET' && pathname === '/_telecloud/status') {
         const mount = await this.mountManager!.getStatus();
+        const activePlatform = this.opts.platform ?? process.platform;
+        const autostart = await getWindowsAutostartEnabled(
+          activePlatform,
+          this.opts.execCommand,
+        ).catch(() => false);
         const payload: DaemonStatusPayload = {
           authenticated: this.authenticated,
           hasApiCredentials: Boolean(this.opts.apiCredentials?.apiId && this.opts.apiCredentials?.apiHash),
@@ -399,6 +428,9 @@ export class TeleCloudDaemon {
           lastSyncedAt: this.lastSyncedAt,
           vaultUnlocked: Boolean(this.vaultKey),
           mountVault: this.mountVault,
+          autostart,
+          autoMount: this.prefs.autoMount,
+          preferredDriveLetter: this.prefs.preferredDriveLetter,
           token: this.token,
           mount,
           cache: this.cache.getStats(),
@@ -411,6 +443,46 @@ export class TeleCloudDaemon {
       const reqToken = String(req.headers['x-telecloud-token'] ?? '').trim();
       if (reqToken !== this.token) {
         sendJson(res, 401, { error: 'Missing or invalid X-TeleCloud-Token' });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/_telecloud/prefs') {
+        const body = await readJsonBody<{
+          autostart?: boolean;
+          autoMount?: boolean;
+          preferredDriveLetter?: string;
+        }>(req);
+        const activePlatform = this.opts.platform ?? process.platform;
+        let autostart = await getWindowsAutostartEnabled(
+          activePlatform,
+          this.opts.execCommand,
+        ).catch(() => false);
+
+        if (typeof body.autostart === 'boolean') {
+          autostart = await setWindowsAutostartEnabled(
+            body.autostart,
+            this.appExePath,
+            activePlatform,
+            this.opts.execCommand,
+          );
+        }
+
+        const nextPrefs: DesktopPrefs = {
+          autoMount:
+            typeof body.autoMount === 'boolean' ? body.autoMount : this.prefs.autoMount,
+          preferredDriveLetter:
+            typeof body.preferredDriveLetter === 'string' &&
+            /^[A-Z]$/i.test(body.preferredDriveLetter.trim())
+              ? body.preferredDriveLetter.trim().toUpperCase()
+              : this.prefs.preferredDriveLetter,
+        };
+        this.prefs = nextPrefs;
+        await saveDesktopPrefs(this.prefsFile, nextPrefs);
+        sendJson(res, 200, {
+          autostart,
+          autoMount: nextPrefs.autoMount,
+          preferredDriveLetter: nextPrefs.preferredDriveLetter,
+        });
         return;
       }
 
