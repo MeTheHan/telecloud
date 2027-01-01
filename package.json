@@ -10,6 +10,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "drive:daemon": "tsx desktop/daemon/index.ts",
+    "build:desktop-sidecar": "node scripts/build-desktop-sidecar.mjs",
     "tauri:dev": "npx --yes @tauri-apps/cli@2 dev",
     "tauri:build": "npx --yes @tauri-apps/cli@2 build"
   },
