@@ -56,10 +56,16 @@ describe('VirtualDrivePanel', () => {
       cache: { ...baseStatus.cache, usedBytes: 0, entryCount: 0 },
     });
 
+    const prefsSpy = vi.spyOn(daemonClient, 'updateDaemonPrefs').mockResolvedValue({
+      autostart: true,
+      autoMount: false,
+      preferredDriveLetter: 'T',
+    });
+
     render(<VirtualDrivePanel />);
 
     await waitFor(() => {
-      expect(screen.getByText(/Sanal Disk/i)).toBeInTheDocument();
+      expect(screen.getByRole('heading', { name: /Sanal Disk/i })).toBeInTheDocument();
     });
     expect(screen.getAllByText(/50 MB/i).length).toBeGreaterThan(0);
 
@@ -71,6 +77,11 @@ describe('VirtualDrivePanel', () => {
 
     await user.click(screen.getByRole('button', { name: /Önbelleği Temizle/i }));
     expect(clearSpy).toHaveBeenCalled();
+
+    const switches = screen.getAllByRole('switch');
+    expect(switches).toHaveLength(2);
+    await user.click(switches[0]);
+    expect(prefsSpy).toHaveBeenCalledWith({ autostart: true, preferredDriveLetter: 'T' });
   });
 
   it('in Tauri desktop mode, hides npm dev command while daemon boots and auto-connects', async () => {

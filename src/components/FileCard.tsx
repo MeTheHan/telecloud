@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { motion } from 'framer-motion';
 import {
   Check,
@@ -13,6 +14,7 @@ import {
 import type { DriveItem, Locale } from '../types/drive';
 import { useDriveStore } from '../store/useDriveStore';
 import { t } from '../lib/i18n';
+import { TELECLOUD_DRAG_MIME } from '../lib/folderUpload';
 import { useItemThumbnail } from '../lib/thumbnails';
 import { itemVariants, TG_SPRING } from '../lib/motion';
 
@@ -88,10 +90,12 @@ interface FileCardProps {
   mime: string;
   folderChildCount?: number;
   selected: boolean;
+  focused?: boolean;
   selectionMode: boolean;
   onActivate: () => void;
   onSelect: (e: React.MouseEvent) => void;
   onOpenMenu: (pos: { x: number; y: number }) => void;
+  onDropItemOntoFolder?: (draggedItemId: string, targetFolderId: string) => void;
 }
 
 export function FileCard({
@@ -101,13 +105,16 @@ export function FileCard({
   mime,
   folderChildCount,
   selected,
+  focused = false,
   selectionMode,
   onActivate,
   onSelect,
   onOpenMenu,
+  onDropItemOntoFolder,
 }: FileCardProps) {
   const locale = useDriveStore((s) => s.locale);
   const fetchItemBytes = useDriveStore((s) => s.fetchItemBytes);
+  const [isDropTarget, setIsDropTarget] = useState(false);
   const { url: thumbUrl, loading: thumbLoading, ref: thumbRef } = useItemThumbnail(
     item,
     mime,
@@ -140,25 +147,62 @@ export function FileCard({
       ? t('drive.itemsCount', locale, { count: folderChildCount ?? 0 })
       : `${formatBytes(item.size)} · ${formatRelativeDate(item.updatedAt, locale)}`;
 
+  const canDropHere = item.type === 'folder' && item.trashedAt === null && Boolean(onDropItemOntoFolder);
+
   return (
-    <motion.div
-      layout
-      custom={index}
-      variants={itemVariants}
-      initial="hidden"
-      animate="visible"
-      exit="exit"
-      whileHover={{ y: -2 }}
-      whileTap={{ scale: 0.98 }}
-      transition={TG_SPRING}
-      onClick={handleCardClick}
-      onContextMenu={handleContextMenu}
-      className={`group relative flex flex-col rounded-2xl border overflow-hidden transition-all cursor-pointer select-none ${
-        selected
-          ? 'bg-sky-50/90 dark:bg-sky-500/15 border-sky-500/70 ring-2 ring-sky-500/30 shadow-lg shadow-sky-500/10'
-          : 'bg-white/95 dark:bg-slate-900/70 border-slate-200/80 dark:border-white/10 hover:border-sky-400/50 hover:shadow-xl hover:shadow-sky-500/10'
-      }`}
+    <div
+      draggable={item.trashedAt === null}
+      onDragStart={(e) => {
+        e.dataTransfer.setData(TELECLOUD_DRAG_MIME, item.id);
+        e.dataTransfer.effectAllowed = 'move';
+      }}
+      onDragOver={(e) => {
+        if (!canDropHere) return;
+        if (e.dataTransfer.types.includes(TELECLOUD_DRAG_MIME)) {
+          e.preventDefault();
+          e.stopPropagation();
+          e.dataTransfer.dropEffect = 'move';
+          if (!isDropTarget) setIsDropTarget(true);
+        }
+      }}
+      onDragLeave={(e) => {
+        if (!canDropHere) return;
+        if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+        setIsDropTarget(false);
+      }}
+      onDrop={(e) => {
+        if (!canDropHere) return;
+        const draggedId = e.dataTransfer.getData(TELECLOUD_DRAG_MIME);
+        setIsDropTarget(false);
+        if (draggedId && draggedId !== item.id) {
+          e.preventDefault();
+          e.stopPropagation();
+          onDropItemOntoFolder?.(draggedId, item.id);
+        }
+      }}
     >
+      <motion.div
+        layout
+        custom={index}
+        variants={itemVariants}
+        initial="hidden"
+        animate="visible"
+        exit="exit"
+        whileHover={{ y: -2 }}
+        whileTap={{ scale: 0.98 }}
+        transition={TG_SPRING}
+        onClick={handleCardClick}
+        onContextMenu={handleContextMenu}
+        className={`group relative flex flex-col rounded-2xl border overflow-hidden transition-all cursor-pointer select-none ${
+          isDropTarget
+            ? 'bg-sky-500/15 border-sky-400 ring-2 ring-sky-400 scale-[1.03] shadow-xl shadow-sky-500/25'
+            : selected
+              ? 'bg-sky-50/90 dark:bg-sky-500/15 border-sky-500/70 ring-2 ring-sky-500/30 shadow-lg shadow-sky-500/10'
+              : focused
+                ? 'bg-white/95 dark:bg-slate-900/75 border-sky-400/80 ring-2 ring-sky-400/40 shadow-lg shadow-sky-500/15'
+                : 'bg-white/95 dark:bg-slate-900/70 border-slate-200/80 dark:border-white/10 hover:border-sky-400/50 hover:shadow-xl hover:shadow-sky-500/10'
+        }`}
+      >
       {/* Visual Preview / Icon Stage */}
       <div
         ref={thumbRef}
@@ -239,6 +283,7 @@ export function FileCard({
           {subtitle}
         </div>
       </div>
-    </motion.div>
+      </motion.div>
+    </div>
   );
 }

@@ -3,6 +3,8 @@ import { AnimatePresence, motion } from 'framer-motion';
 import {
   Clock,
   Folder,
+  FolderPlus,
+  FolderUp,
   Globe,
   Image as ImageIcon,
   Laptop,
@@ -10,6 +12,7 @@ import {
   Search,
   Settings,
   Sun,
+  Upload,
   X,
 } from 'lucide-react';
 import type { DriveItem } from '../types/drive';
@@ -123,7 +126,39 @@ export function CommandPalette({ onOpenSettings }: CommandPaletteProps) {
     });
 
     if (filter === 'all') {
+      const dispatchQuickAction = (action: 'upload-files' | 'upload-folder' | 'new-folder') => {
+        setCommandPaletteOpen(false);
+        const curSection = useDriveStore.getState().activeSection;
+        if (curSection !== 'files' && curSection !== 'vault') {
+          setSection('files');
+        }
+        setTimeout(() => {
+          window.dispatchEvent(new CustomEvent('telecloud:quick-action', { detail: action }));
+        }, 40);
+      };
+
       const allActions: PaletteEntry[] = [
+        {
+          id: 'act:upload-files',
+          kind: 'action',
+          label: t('palette.uploadFiles', locale),
+          icon: <Upload className="w-4 h-4 text-sky-400" />,
+          run: () => dispatchQuickAction('upload-files'),
+        },
+        {
+          id: 'act:upload-folder',
+          kind: 'action',
+          label: t('palette.uploadFolder', locale),
+          icon: <FolderUp className="w-4 h-4 text-indigo-400" />,
+          run: () => dispatchQuickAction('upload-folder'),
+        },
+        {
+          id: 'act:new-folder',
+          kind: 'action',
+          label: t('palette.newFolder', locale),
+          icon: <FolderPlus className="w-4 h-4 text-emerald-400" />,
+          run: () => dispatchQuickAction('new-folder'),
+        },
         {
           id: 'act:media',
           kind: 'action',

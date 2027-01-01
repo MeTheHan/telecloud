@@ -1,0 +1,77 @@
+name: Release Windows Installer
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v1.1.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Build & Publish TeleCloud Windows Setup (.exe)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run test suite
+        run: npx vitest run --maxWorkers=2
+
+      - name: Build sidecar, frontend, and Windows NSIS installer
+        env:
+          VITE_TELEGRAM_API_ID: ${{ secrets.VITE_TELEGRAM_API_ID }}
+          VITE_TELEGRAM_API_HASH: ${{ secrets.VITE_TELEGRAM_API_HASH }}
+        run: npm run tauri:build
+
+      - name: Compute SHA-256 checksum & publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          $tag = if ($env:INPUT_TAG) { $env:INPUT_TAG } else { "${{ github.ref_name }}" }
+          $exe = Get-ChildItem "src-tauri\target\release\bundle\nsis\*-setup.exe" | Select-Object -First 1
+          if (-not $exe) { throw "NSIS installer not found!" }
+          $hash = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash
+          $notes = @"
+          ## TeleCloud $tag — One-Click Windows Installer & Virtual T: Drive
+
+          1. Download and run **$($exe.Name)** (no Admin permission, Node.js, or terminal required).
+          2. Sign in with your Telegram account.
+          3. Open **Virtual Drive (T:)** and click **Mount T: Drive**.
+
+          ### Checksum (SHA-256)
+          ```text
+          $hash  $($exe.Name)
+          ```
+          "@
+          $notesFile = Join-Path $env:RUNNER_TEMP "release-notes.md"
+          Set-Content -Path $notesFile -Value $notes -Encoding UTF8
+
+          $exists = gh release view $tag 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag $exe.FullName --clobber
+          } else {
+            gh release create $tag $exe.FullName --title "TeleCloud $tag — Windows Setup & Virtual T: Drive" --notes-file $notesFile
+          }

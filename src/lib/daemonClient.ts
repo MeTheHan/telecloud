@@ -28,6 +28,9 @@ export interface DesktopDaemonStatus {
   lastSyncedAt: number | null;
   vaultUnlocked: boolean;
   mountVault: boolean;
+  autostart?: boolean;
+  autoMount?: boolean;
+  preferredDriveLetter?: string;
   token?: string;
   mount: DesktopMountStatus;
   cache: DesktopCacheStats;
@@ -79,6 +82,17 @@ export async function mountVirtualDrive(driveLetter?: string): Promise<DesktopMo
 export async function unmountVirtualDrive(): Promise<DesktopMountStatus> {
   return daemonFetch<DesktopMountStatus>('/_telecloud/unmount', {
     method: 'POST',
+  });
+}
+
+export async function updateDaemonPrefs(prefs: {
+  autostart?: boolean;
+  autoMount?: boolean;
+  preferredDriveLetter?: string;
+}): Promise<{ autostart: boolean; autoMount: boolean; preferredDriveLetter: string }> {
+  return daemonFetch('/_telecloud/prefs', {
+    method: 'POST',
+    body: JSON.stringify(prefs),
   });
 }
 

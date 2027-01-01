@@ -21,6 +21,11 @@ import type { DriveItem, DriveSection } from '../types/drive';
 import { useDriveStore } from '../store/useDriveStore';
 import { usePwaInstall } from '../hooks/usePwaInstall';
 import { fetchDaemonStatus, isTauriDesktop } from '../lib/daemonClient';
+import {
+  checkForAppUpdate,
+  dismissUpdateVersion,
+  type AppUpdateInfo,
+} from '../lib/updateChecker';
 import { t } from '../lib/i18n';
 import { backdropVariants, modalVariants, sheetVariants, TG_SPRING, TG_SPRING_SOFT } from '../lib/motion';
 import { FileBrowser } from './FileBrowser';
@@ -68,7 +73,19 @@ export function DriveLayout() {
   const [drawerRenameVal, setDrawerRenameVal] = useState('');
   const [drawerMoving, setDrawerMoving] = useState<DriveItem | null>(null);
   const [hasDesktopDrive, setHasDesktopDrive] = useState(() => isTauriDesktop());
+  const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
   const pwa = usePwaInstall();
+
+  useEffect(() => {
+    if (!isOnline) return;
+    let cancelled = false;
+    void checkForAppUpdate().then((info) => {
+      if (!cancelled && info) setUpdateInfo(info);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOnline]);
 
   const localOrTauri = isTauriDesktop() || isLocalHostOrigin();
 
@@ -306,6 +323,49 @@ export function DriveLayout() {
             </motion.button>
           </div>
         </header>
+
+        {/* In-App New Release Update Notification Banner */}
+        <AnimatePresence>
+          {updateInfo && (
+            <motion.div
+              initial={{ height: 0, opacity: 0 }}
+              animate={{ height: 'auto', opacity: 1 }}
+              exit={{ height: 0, opacity: 0 }}
+              transition={TG_SPRING_SOFT}
+              className="overflow-hidden border-b border-indigo-500/25 bg-gradient-to-r from-indigo-500/15 via-sky-500/12 to-emerald-500/15"
+            >
+              <div className="px-4 py-2 flex items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Download className="w-4 h-4 text-indigo-400 shrink-0" />
+                  <span className="font-semibold text-slate-800 dark:text-slate-100 truncate">
+                    {t('update.available', locale, { version: updateInfo.version })}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <a
+                    href={isTauriDesktop() ? updateInfo.downloadUrl : updateInfo.releaseUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-3 py-1 rounded-xl bg-gradient-to-r from-sky-500 to-indigo-500 hover:from-sky-400 hover:to-indigo-400 text-white font-semibold transition-all"
+                  >
+                    {t('update.download', locale)}
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      dismissUpdateVersion(updateInfo.version);
+                      setUpdateInfo(null);
+                    }}
+                    className="p-1 rounded-lg hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer"
+                    aria-label="Dismiss update"
+                  >
+                    <X className="w-3.5 h-3.5 text-slate-500" />
+                  </button>
+                </div>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
 
         {/* PWA Install Banner (mobile/desktop when installable) */}
         <AnimatePresence>
