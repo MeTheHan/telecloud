@@ -6,11 +6,11 @@
       <stop offset="100%" stop-color="#0f172a"/>
     </linearGradient>
     <radialGradient id="glow1" cx="22%" cy="30%" r="55%">
-      <stop offset="0%" stop-color="#0ea5e9" stop-opacity="0.32"/>
+      <stop offset="0%" stop-color="#0ea5e9" stop-opacity="0.34"/>
       <stop offset="100%" stop-color="#0ea5e9" stop-opacity="0"/>
     </radialGradient>
     <radialGradient id="glow2" cx="80%" cy="75%" r="55%">
-      <stop offset="0%" stop-color="#6366f1" stop-opacity="0.30"/>
+      <stop offset="0%" stop-color="#6366f1" stop-opacity="0.32"/>
       <stop offset="100%" stop-color="#6366f1" stop-opacity="0"/>
     </radialGradient>
     <linearGradient id="iconGrad" x1="0%" y1="0%" x2="100%" y2="100%">
@@ -25,72 +25,51 @@
     </linearGradient>
     <linearGradient id="beam" x1="0%" y1="0%" x2="100%" y2="0%">
       <stop offset="0%" stop-color="#38bdf8" stop-opacity="0"/>
-      <stop offset="50%" stop-color="#38bdf8" stop-opacity="0.75"/>
+      <stop offset="50%" stop-color="#38bdf8" stop-opacity="0.8"/>
       <stop offset="100%" stop-color="#818cf8" stop-opacity="0"/>
     </linearGradient>
     <pattern id="grid" width="36" height="36" patternUnits="userSpaceOnUse">
       <path d="M 36 0 L 0 0 0 36" fill="none" stroke="#94a3b8" stroke-opacity="0.06" stroke-width="1"/>
     </pattern>
-    <style>
-      .float-slow { animation: floatY 5.5s ease-in-out infinite; }
-      .pulse-glow { animation: pulse 5s ease-in-out infinite; }
-      .scan-line { animation: scan 7s ease-in-out infinite; }
-      @keyframes floatY {
-        0%, 100% { transform: translateY(0px); }
-        50% { transform: translateY(-4px); }
-      }
-      @keyframes pulse {
-        0%, 100% { opacity: 0.78; }
-        50% { opacity: 1; }
-      }
-      @keyframes scan {
-        0% { transform: translateX(-320px); opacity: 0; }
-        25% { opacity: 0.9; }
-        75% { opacity: 0.9; }
-        100% { transform: translateX(320px); opacity: 0; }
-      }
-      @media (prefers-reduced-motion: reduce) {
-        .float-slow, .pulse-glow, .scan-line { animation: none; }
-      }
-    </style>
   </defs>
 
   <!-- Base rounded card -->
   <rect width="1200" height="280" rx="24" fill="url(#bg)"/>
   <rect width="1200" height="280" rx="24" fill="url(#grid)"/>
-  <rect class="pulse-glow" width="1200" height="280" rx="24" fill="url(#glow1)"/>
-  <rect class="pulse-glow" width="1200" height="280" rx="24" fill="url(#glow2)"/>
+  <rect width="1200" height="280" rx="24" fill="url(#glow1)">
+    <animate attributeName="opacity" values="0.75;1;0.75" dur="5s" repeatCount="indefinite"/>
+  </rect>
+  <rect width="1200" height="280" rx="24" fill="url(#glow2)">
+    <animate attributeName="opacity" values="1;0.75;1" dur="5s" repeatCount="indefinite"/>
+  </rect>
   <rect x="0.75" y="0.75" width="1198.5" height="278.5" rx="23.5" fill="none" stroke="#ffffff" stroke-opacity="0.10" stroke-width="1.5"/>
 
-  <!-- Subtle animated horizon beam (outer group positions, inner animates) -->
-  <g transform="translate(370, 276)">
-    <g class="scan-line">
-      <rect x="0" y="0" width="460" height="2.5" rx="1.25" fill="url(#beam)"/>
-    </g>
-  </g>
+  <!-- Subtle animated bottom horizon beam -->
+  <rect x="370" y="276" width="460" height="2.5" rx="1.25" fill="url(#beam)">
+    <animateTransform attributeName="transform" type="translate" values="-280 0; 280 0; -280 0" dur="9s" repeatCount="indefinite"/>
+  </rect>
 
-  <!-- Floating glassmorphic icon cleanly positioned ABOVE title -->
-  <g transform="translate(564, 24)">
-    <g class="float-slow">
+  <!-- Floating glassmorphic icon cleanly positioned ABOVE title (y: 22..94) -->
+  <g transform="translate(564, 22)">
+    <g>
+      <animateTransform attributeName="transform" type="translate" values="0 0; 0 -4; 0 0" dur="5s" repeatCount="indefinite"/>
       <rect width="72" height="72" rx="20" fill="url(#iconGrad)"/>
-      <rect x="1" y="1" width="70" height="70" rx="19" fill="none" stroke="#ffffff" stroke-opacity="0.38" stroke-width="1.5"/>
-      <!-- Frosted Cloud -->
+      <rect x="1" y="1" width="70" height="70" rx="19" fill="none" stroke="#ffffff" stroke-opacity="0.4" stroke-width="1.5"/>
       <path d="M51 40.5a10.8 10.8 0 0 0-20.3-4.6A8.7 8.7 0 0 0 21.2 44.6c0 4.8 3.9 8.7 8.7 8.7h19.8A8.7 8.7 0 0 0 51 40.5z" fill="#ffffff" fill-opacity="0.93"/>
-      <!-- Paper plane accent -->
       <path d="M27.8 43.3l18.2-7-5.8 16.5-4.5-6-7.9-3.5z" fill="#1d4ed8"/>
     </g>
   </g>
 
-  <!-- Title & Tagline -->
+  <!-- Title & Tagline (starts cleanly below icon at y: 152) -->
   <g text-anchor="middle">
-    <text x="600" y="150" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="48" font-weight="800" letter-spacing="-1.2" fill="url(#titleGrad)">TeleCloud</text>
-    <text x="600" y="184" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="18" font-weight="500" fill="#94a3b8" letter-spacing="0.2">
+    <text x="600" y="152" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="48" font-weight="800" letter-spacing="-1.2" fill="url(#titleGrad)">TeleCloud</text>
+    <text x="600" y="186" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="18" font-weight="500" fill="#94a3b8" letter-spacing="0.2">
       Unlimited Private Cloud &amp; Virtual T: Drive Powered by Your Telegram Account
     </text>
   </g>
 
-  <!-- Feature Pills -->
-  <g transform="translate(600, 228)" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="12.5" font-weight="600">
+  <!-- Feature Pills (y: 214..242) -->
+  <g transform="translate(600, 230)" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="12.5" font-weight="600">
     <g transform="translate(-285, 0)">
       <rect x="-78" y="-14" width="156" height="28" rx="14" fill="#0ea5e9" fill-opacity="0.14" stroke="#38bdf8" stroke-opacity="0.35"/>
       <text y="4" fill="#7dd3fc">$0 Server Cost</text>
