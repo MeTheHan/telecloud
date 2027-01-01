@@ -10,7 +10,7 @@
 </a>
 &nbsp;
 <a href="https://github.com/MeTheHan/telecloud/releases/latest">
-  <img src="https://img.shields.io/badge/DOWNLOAD_WINDOWS_EXE-TeleCloud_v1.1.0-6366f1?style=for-the-badge&logo=windows11&logoColor=white" alt="Download Windows Installer" height="36" />
+  <img src="https://img.shields.io/badge/DOWNLOAD_DESKTOP-TeleCloud_v1.2.0_(Win_%7C_Mac_%7C_Linux)-6366f1?style=for-the-badge&logo=windows11&logoColor=white" alt="Download TeleCloud Desktop" height="36" />
 </a>
 
 <br />
@@ -23,7 +23,7 @@
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.7-3178c6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org)
 [![Tailwind CSS v4](https://img.shields.io/badge/Tailwind_CSS-v4-38bdf8?style=flat-square&logo=tailwindcss&logoColor=white)](https://tailwindcss.com)
 [![Tauri 2](https://img.shields.io/badge/Tauri-2-ffc131?style=flat-square&logo=tauri&logoColor=black)](https://v2.tauri.app)
-[![Tests](https://img.shields.io/badge/Vitest-84_Passing-22c55e?style=flat-square&logo=vitest&logoColor=white)](./package.json)
+[![Tests](https://img.shields.io/badge/Vitest-100+_Passing-22c55e?style=flat-square&logo=vitest&logoColor=white)](./package.json)
 
 <br />
 
@@ -82,7 +82,7 @@ Everyday users hit painful **15 GB / 5 GB cloud paywalls** and run out of space 
       <ul>
         <li><strong>Zero Kernel Drivers:</strong> Mounts directly in File Explorer as <code>TeleCloud (T:)</code> via loopback WebDAV (<code>127.0.0.1:47821</code>) with automatic non-admin Windows <code>WebClient</code> ETW startup.</li>
         <li><strong>Small SSD Lifesaver:</strong> Smart LRU SSD cache (512 MB – 5 GB limit) never evicts pending dirty uploads and auto-recovers after crashes.</li>
-        <li><strong>Explorer-Native Behavior:</strong> Coalesces 0-byte <code>PUT → LOCK → PUT → UNLOCK</code>, filters <code>Thumbs.db</code>/<code>desktop.ini</code>/<code>~$*</code> junk, streams HTTP <code>Range</code> video, and soft-deletes to TeleCloud Trash.</li>
+        <li><strong>Desktop SSO &amp; Auto-Sync Watch Folders:</strong> Sign in <em>once</em> to unlock both the Desktop UI and <code>T:</code> drive, and auto-backup local folders into <code>Yedekler/</code> with backup-only safety and native in-app Windows updates.</li>
       </ul>
     </td>
   </tr>
@@ -93,6 +93,7 @@ Everyday users hit painful **15 GB / 5 GB cloud paywalls** and run out of space 
         <li><strong>Zero-Knowledge Encryption:</strong> PBKDF2-SHA256 (<code>310,000</code> iterations) + framed 4 MB <code>AES-256-GCM</code> container with per-frame SHA-256 derived nonces.</li>
         <li><strong>Hidden Metadata:</strong> Filenames, folder names, and MIME types are encrypted inside <code>encryptedMeta</code>; Telegram captions for Vault items never expose names.</li>
         <li><strong>Zero-Plaintext SSD Policy:</strong> Desktop Vault files mounted at <code>T:\Kasa</code> stay <code>TCV1</code>-encrypted on disk at all times and decrypt only in memory while unlocked.</li>
+        <li><strong>Encrypted Share Packages (<code>.tcv</code>):</strong> Export any file as a zero-server, passphrase-encrypted <code>TCS1</code> package that recipients decrypt locally inside TeleCloud.</li>
       </ul>
     </td>
     <td width="50%" valign="top">
@@ -100,7 +101,7 @@ Everyday users hit painful **15 GB / 5 GB cloud paywalls** and run out of space 
       <ul>
         <li><strong>Shared <code>TeleCloud Index v1</code>:</strong> Pinned channel index with 30-day deletion tombstones (prevents cross-device resurrection), 15s pull-merge-push sync, and channel caption rebuild recovery.</li>
         <li><strong>Rate-Limit Safe Queue:</strong> Max 3 concurrent transfers, automatic <code>&gt;1.9 GB</code> file chunking/reassembly, in-session pause/resume/cancel, and automatic <code>FLOOD_WAIT</code> backoff.</li>
-        <li><strong>Built-In Media Preview:</strong> Lightbox viewer for images, text/JSON, PDF, audio, and MP4/WebM video — plus a native <strong>Tauri 2</strong> system tray desktop shell.</li>
+        <li><strong>Built-In Note &amp; Code Editor:</strong> Split Markdown editor, safe syntax highlighting, color tags, duplicate file cleaner, batch <code>.zip</code> folder/multi-file downloads, and HTTP <code>206 Range</code> cache-backed video streaming.</li>
       </ul>
     </td>
   </tr>
@@ -237,6 +238,9 @@ cd src-tauri && cargo check  # Verify Tauri 2 Rust desktop shell
 | `/_telecloud/mount`, `/unmount` | `POST` | Mount or cleanly unmount Windows drive letter (`T:` default) |
 | `/_telecloud/cache/limit`, `/cache/clear` | `POST` | Adjust LRU SSD cap or clear clean cache entries (dirty files protected) |
 | `/_telecloud/vault/mount` | `POST` | Mount/unmount encrypted `T:\Kasa` virtual folder |
+| `/_telecloud/watch` | `POST` | Add, toggle, or remove backup-only Auto-Sync Watch Folders |
+| `/_telecloud/bridge/*` | `GET`, `POST` | Unified Desktop SSO Telegram bridge (shared index, upload, download, delete) |
+| `/_telecloud/stream/:itemId` | `GET` | Cache-backed RFC 7233 HTTP `206 Partial Content` video streaming (non-Vault) |
 | `/_telecloud/sync` | `POST` | Trigger immediate pull-merge-push sync with Telegram |
 
 </details>

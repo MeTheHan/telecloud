@@ -1,4 +1,4 @@
-export const APP_VERSION = '1.1.0';
+export const APP_VERSION = '1.2.0';
 
 const LATEST_RELEASE_API = 'https://api.github.com/repos/MeTheHan/telecloud/releases/latest';
 const DISMISSED_VERSION_KEY = 'telecloud:dismissedUpdateVersion';
