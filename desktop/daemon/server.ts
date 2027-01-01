@@ -1,0 +1,569 @@
+import * as fs from 'node:fs/promises';
+import * as http from 'node:http';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import type { TeleCloudIndex, TelegramTransport, TelegramUser } from '../../src/types/drive';
+import { unlockVault } from '../../src/lib/crypto';
+import { createEmptyIndex, mergeIndexes } from '../../src/lib/indexSync';
+import { normalizePhoneNumber } from '../../src/lib/phone';
+import { GramJsTransport, type GramJsCredentials } from '../../src/lib/telegram/gramJsTransport';
+import { MockTelegramTransport } from '../../src/lib/telegram/mockTransport';
+import { LocalDiskCache, type CacheStats } from './diskCache';
+import { MountManager, type ExecCommandFn, type MountStatus } from './mountManager';
+import { TeleCloudWebDavServer } from './webdavServer';
+
+export const DEFAULT_DAEMON_PORT = 47821;
+const DEFAULT_SYNC_INTERVAL_MS = 15_000;
+
+export interface DaemonOptions {
+  port?: number;
+  cacheDir?: string;
+  cacheMaxBytes?: number;
+  sessionFile?: string;
+  apiCredentials?: GramJsCredentials | null;
+  createTelegramTransport?: (creds: GramJsCredentials) => TelegramTransport;
+  transport?: TelegramTransport;
+  platform?: string;
+  execCommand?: ExecCommandFn;
+  syncIntervalMs?: number;
+  deviceId?: string;
+}
+
+export interface DaemonStatusPayload {
+  authenticated: boolean;
+  hasApiCredentials: boolean;
+  mode: 'telegram' | 'demo' | null;
+  user: TelegramUser | null;
+  online: boolean;
+  syncing: boolean;
+  lastSyncedAt: number | null;
+  vaultUnlocked: boolean;
+  mountVault: boolean;
+  token: string;
+  mount: MountStatus;
+  cache: CacheStats;
+}
+
+function isAllowedHost(host: string | undefined): boolean {
+  if (!host) return true;
+  return /^(127\.0\.0\.1|localhost)(:\d+)?$/i.test(host.trim());
+}
+
+function isAllowedOrigin(origin: string | undefined): boolean {
+  if (!origin) return true;
+  return (
+    /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin) ||
+    origin === 'tauri://localhost' ||
+    origin === 'http://tauri.localhost'
+  );
+}
+
+function readJsonBody<T>(req: http.IncomingMessage): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (c) => chunks.push(Buffer.from(c)));
+    req.on('end', () => {
+      const text = Buffer.concat(chunks).toString('utf8').trim();
+      if (!text) {
+        resolve({} as T);
+        return;
+      }
+      try {
+        resolve(JSON.parse(text) as T);
+      } catch (err) {
+        reject(err);
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+function sendJson(res: http.ServerResponse, status: number, payload: unknown): void {
+  const body = JSON.stringify(payload);
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': Buffer.byteLength(body),
+  });
+  res.end(body);
+}
+
+export class TeleCloudDaemon {
+  private readonly opts: DaemonOptions;
+  private readonly cache: LocalDiskCache;
+  private readonly sessionFile: string;
+  private readonly token: string;
+  private transport: TelegramTransport | null;
+  private pendingAuthTransport: TelegramTransport | null = null;
+  private index: TeleCloudIndex;
+  private user: TelegramUser | null = null;
+  private authenticated = false;
+  private online = true;
+  private syncing = false;
+  private lastSyncedAt: number | null = null;
+  private vaultKey: CryptoKey | null = null;
+  private mountVault = false;
+
+  private server: http.Server | null = null;
+  private davServer: TeleCloudWebDavServer | null = null;
+  private mountManager: MountManager | null = null;
+  private syncTimer: ReturnType<typeof setInterval> | null = null;
+  private syncChain: Promise<void> = Promise.resolve();
+  private stopped = false;
+
+  constructor(opts: DaemonOptions = {}) {
+    this.opts = opts;
+    const baseDir = path.join(process.env.LOCALAPPDATA ?? os.tmpdir(), 'TeleCloud');
+    this.cache = new LocalDiskCache(opts.cacheDir ?? path.join(baseDir, 'cache'), opts.cacheMaxBytes);
+    this.sessionFile = opts.sessionFile ?? path.join(baseDir, 'session.txt');
+    this.transport = opts.transport ?? null;
+    this.index = createEmptyIndex(opts.deviceId ?? `desktop-${os.hostname()}`);
+    this.token = globalThis.crypto.randomUUID();
+  }
+
+  private createLiveTransport(): TelegramTransport {
+    const creds = this.opts.apiCredentials;
+    if (!creds || !creds.apiId || !creds.apiHash) {
+      throw new Error('Telegram API credentials (.env.local) are not configured on daemon');
+    }
+    if (this.opts.createTelegramTransport) {
+      return this.opts.createTelegramTransport(creds);
+    }
+    return new GramJsTransport(creds);
+  }
+
+  private async loadSavedSession(): Promise<string | null> {
+    try {
+      const content = (await fs.readFile(this.sessionFile, 'utf8')).trim();
+      return content || null;
+    } catch {
+      return null;
+    }
+  }
+
+  private async persistSession(session: string): Promise<void> {
+    if (!session.trim()) return;
+    await fs.mkdir(path.dirname(this.sessionFile), { recursive: true });
+    await fs.writeFile(this.sessionFile, session.trim(), { encoding: 'utf8', mode: 0o600 });
+  }
+
+  private async deleteSavedSession(): Promise<void> {
+    await fs.unlink(this.sessionFile).catch(() => {});
+  }
+
+  private async initializeTransport(
+    transport: TelegramTransport,
+    opts: { session?: string; resetIndex?: boolean } = {},
+  ): Promise<void> {
+    if (this.transport && this.transport !== transport) {
+      await this.davServer?.flushPendingWrites().catch(() => {});
+      await this.transport.disconnect().catch(() => {});
+    }
+    this.transport = transport;
+    if (opts.resetIndex) {
+      this.index = createEmptyIndex(this.opts.deviceId ?? `desktop-${os.hostname()}`);
+      this.vaultKey = null;
+      this.mountVault = false;
+    }
+    const authorized = await transport.connect(opts.session);
+    if (!authorized && opts.session) {
+      throw new Error('Saved Telegram session expired');
+    }
+    await transport.ensureStorageChannel();
+    this.user = await transport.getCurrentUser();
+    const remote = await transport.loadPinnedIndex();
+    if (remote) {
+      this.index = opts.resetIndex ? remote : mergeIndexes(this.index, remote);
+    }
+    this.authenticated = true;
+    this.lastSyncedAt = Date.now();
+    this.rebuildDavServer();
+    await this.davServer?.recoverDirtyEntries();
+  }
+
+  private rebuildDavServer(): void {
+    if (!this.transport) return;
+    this.davServer = new TeleCloudWebDavServer({
+      getIndex: () => this.index,
+      setIndex: (next) => {
+        this.index = next;
+      },
+      transport: this.transport,
+      cache: this.cache,
+      isOnline: () => this.online,
+      getVaultState: () => ({
+        unlocked: Boolean(this.vaultKey),
+        mountVault: this.mountVault,
+        vaultKey: this.vaultKey,
+      }),
+      onMutated: async () => {
+        await this.pullMergePush();
+      },
+    });
+  }
+
+  private enqueueSync(op: () => Promise<void>): Promise<void> {
+    this.syncChain = this.syncChain.then(op, op);
+    return this.syncChain;
+  }
+
+  async pullAndMerge(): Promise<void> {
+    if (!this.transport || !this.online) return;
+    await this.enqueueSync(async () => {
+      if (!this.transport || !this.online) return;
+      this.syncing = true;
+      try {
+        const remote = await this.transport.loadPinnedIndex();
+        if (remote) {
+          this.index = mergeIndexes(this.index, remote);
+        }
+        this.lastSyncedAt = Date.now();
+      } finally {
+        this.syncing = false;
+      }
+    });
+  }
+
+  async pullMergePush(): Promise<void> {
+    if (!this.transport || !this.online) return;
+    await this.enqueueSync(async () => {
+      if (!this.transport || !this.online) return;
+      this.syncing = true;
+      try {
+        const remote = await this.transport.loadPinnedIndex();
+        if (remote) {
+          this.index = mergeIndexes(this.index, remote);
+        }
+        await this.transport.savePinnedIndex(this.index);
+        this.lastSyncedAt = Date.now();
+      } finally {
+        this.syncing = false;
+      }
+    });
+  }
+
+  async start(): Promise<{ port: number; baseUrl: string; webdavUrl: string; token: string }> {
+    this.stopped = false;
+    await this.cache.init();
+
+    // Prefer persisted real Telegram session if available
+    const savedSession = await this.loadSavedSession();
+    let restoredLive = false;
+    if (savedSession && this.opts.apiCredentials) {
+      try {
+        const live = this.createLiveTransport();
+        await this.initializeTransport(live, { session: savedSession, resetIndex: true });
+        restoredLive = true;
+      } catch {
+        // Session expired or offline; fall back to provided transport
+      }
+    }
+
+    if (!restoredLive && this.transport) {
+      await this.initializeTransport(this.transport);
+    }
+
+    this.server = http.createServer((req, res) => {
+      void this.routeRequest(req, res);
+    });
+
+    const requestedPort = this.opts.port ?? DEFAULT_DAEMON_PORT;
+    const actualPort = await new Promise<number>((resolve, reject) => {
+      this.server!.once('error', reject);
+      this.server!.listen(requestedPort, '127.0.0.1', () => {
+        const addr = this.server!.address() as { port: number };
+        resolve(addr.port);
+      });
+    });
+
+    const baseUrl = `http://127.0.0.1:${actualPort}`;
+    const webdavUrl = `${baseUrl}/TeleCloud`;
+    this.mountManager = new MountManager(webdavUrl, {
+      platform: this.opts.platform,
+      execCommand: this.opts.execCommand,
+    });
+
+    const intervalMs = this.opts.syncIntervalMs ?? DEFAULT_SYNC_INTERVAL_MS;
+    this.syncTimer = setInterval(() => {
+      void this.pullAndMerge().catch(() => {});
+    }, intervalMs);
+
+    return { port: actualPort, baseUrl, webdavUrl, token: this.token };
+  }
+
+  async stop(): Promise<void> {
+    if (this.stopped) return;
+    this.stopped = true;
+    if (this.syncTimer) {
+      clearInterval(this.syncTimer);
+      this.syncTimer = null;
+    }
+    if (this.davServer) {
+      await this.davServer.flushPendingWrites().catch(() => {});
+    }
+    if (this.mountManager) {
+      await this.mountManager.unmount().catch(() => {});
+    }
+    if (this.server) {
+      await new Promise<void>((resolve) => this.server!.close(() => resolve()));
+      this.server = null;
+    }
+  }
+
+  private async routeRequest(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    if (!isAllowedHost(req.headers.host)) {
+      sendJson(res, 403, { error: 'Forbidden host' });
+      return;
+    }
+
+    const origin = req.headers.origin;
+    if (origin && isAllowedOrigin(origin)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-TeleCloud-Token');
+    }
+
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    if (url.pathname.startsWith('/_telecloud')) {
+      if (req.method === 'OPTIONS') {
+        res.writeHead(204);
+        res.end();
+        return;
+      }
+      if (origin && !isAllowedOrigin(origin)) {
+        sendJson(res, 403, { error: 'Forbidden origin' });
+        return;
+      }
+      await this.handleControlApi(req, res, url.pathname);
+      return;
+    }
+
+    if (url.pathname === '/' && (req.method === 'OPTIONS' || req.method === 'PROPFIND' || req.method === 'HEAD')) {
+      if (req.method === 'OPTIONS' || req.method === 'HEAD') {
+        res.writeHead(200, {
+          DAV: '1, 2',
+          'MS-Author-Via': 'DAV',
+          Allow: 'OPTIONS, GET, HEAD, PUT, DELETE, PROPFIND, PROPPATCH, MKCOL, MOVE, COPY, LOCK, UNLOCK',
+          'Content-Length': '0',
+        });
+        res.end();
+        return;
+      }
+      const xml = `<?xml version="1.0" encoding="utf-8"?><D:multistatus xmlns:D="DAV:"><D:response><D:href>/</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>`;
+      res.writeHead(207, {
+        'Content-Type': 'application/xml; charset=utf-8',
+        'Content-Length': Buffer.byteLength(xml),
+      });
+      res.end(xml);
+      return;
+    }
+
+    if (
+      url.pathname === '/TeleCloud' ||
+      url.pathname.startsWith('/TeleCloud/') ||
+      url.pathname === '/dav' ||
+      url.pathname.startsWith('/dav/')
+    ) {
+      if (!this.davServer) {
+        res.writeHead(503, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('TeleCloud not signed in');
+        return;
+      }
+      const mountPrefix = url.pathname.startsWith('/TeleCloud') ? '/TeleCloud' : '/dav';
+      const subPath = url.pathname.slice(mountPrefix.length) || '/';
+      await this.davServer.handleRequest(req, res, subPath, mountPrefix);
+      return;
+    }
+
+    res.writeHead(404);
+    res.end();
+  }
+
+  private async handleControlApi(
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+    pathname: string,
+  ): Promise<void> {
+    const method = (req.method ?? 'GET').toUpperCase();
+
+    try {
+      if (method === 'GET' && pathname === '/_telecloud/status') {
+        const mount = await this.mountManager!.getStatus();
+        const payload: DaemonStatusPayload = {
+          authenticated: this.authenticated,
+          hasApiCredentials: Boolean(this.opts.apiCredentials?.apiId && this.opts.apiCredentials?.apiHash),
+          mode: this.transport?.mode ?? null,
+          user: this.user,
+          online: this.online,
+          syncing: this.syncing,
+          lastSyncedAt: this.lastSyncedAt,
+          vaultUnlocked: Boolean(this.vaultKey),
+          mountVault: this.mountVault,
+          token: this.token,
+          mount,
+          cache: this.cache.getStats(),
+        };
+        sendJson(res, 200, payload);
+        return;
+      }
+
+      // All mutating Control API endpoints require valid X-TeleCloud-Token
+      const reqToken = String(req.headers['x-telecloud-token'] ?? '').trim();
+      if (reqToken !== this.token) {
+        sendJson(res, 401, { error: 'Missing or invalid X-TeleCloud-Token' });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/_telecloud/auth/phone') {
+        const body = await readJsonBody<{ phoneNumber?: string }>(req);
+        const phone = normalizePhoneNumber(String(body.phoneNumber ?? ''));
+        if (!phone) {
+          sendJson(res, 400, { error: 'Phone number required' });
+          return;
+        }
+        if (this.pendingAuthTransport) {
+          await this.pendingAuthTransport.disconnect().catch(() => {});
+        }
+        const live = this.createLiveTransport();
+        await live.startPhoneAuth(phone);
+        this.pendingAuthTransport = live;
+        sendJson(res, 200, { step: 'phone_code_required' });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/_telecloud/auth/code') {
+        const body = await readJsonBody<{ code?: string }>(req);
+        if (!this.pendingAuthTransport) {
+          sendJson(res, 400, { error: 'No pending phone authentication' });
+          return;
+        }
+        const resStep = await this.pendingAuthTransport.submitPhoneCode(String(body.code ?? '').trim());
+        if (resStep === 'password_required') {
+          sendJson(res, 200, { step: 'password_required' });
+          return;
+        }
+        const live = this.pendingAuthTransport;
+        this.pendingAuthTransport = null;
+        await this.initializeTransport(live, { resetIndex: true });
+        await this.persistSession(live.getSessionString());
+        sendJson(res, 200, { step: 'authenticated', mode: live.mode, user: this.user });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/_telecloud/auth/password') {
+        const body = await readJsonBody<{ password?: string }>(req);
+        if (!this.pendingAuthTransport) {
+          sendJson(res, 400, { error: 'No pending 2FA authentication' });
+          return;
+        }
+        await this.pendingAuthTransport.submitPassword(String(body.password ?? ''));
+        const live = this.pendingAuthTransport;
+        this.pendingAuthTransport = null;
+        await this.initializeTransport(live, { resetIndex: true });
+        await this.persistSession(live.getSessionString());
+        sendJson(res, 200, { step: 'authenticated', mode: live.mode, user: this.user });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/_telecloud/auth/logout') {
+        await this.davServer?.flushPendingWrites().catch(() => {});
+        await this.mountManager?.unmount().catch(() => {});
+        if (this.transport) {
+          await this.transport.disconnect().catch(() => {});
+          this.transport = null;
+        }
+        if (this.pendingAuthTransport) {
+          await this.pendingAuthTransport.disconnect().catch(() => {});
+          this.pendingAuthTransport = null;
+        }
+        await this.deleteSavedSession();
+        await this.cache.clearClean();
+        this.davServer = null;
+        this.authenticated = false;
+        this.user = null;
+        this.vaultKey = null;
+        this.mountVault = false;
+        this.index = createEmptyIndex(this.opts.deviceId ?? `desktop-${os.hostname()}`);
+        sendJson(res, 200, { authenticated: false });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/_telecloud/login/demo') {
+        if (this.authenticated && this.transport?.mode === 'telegram') {
+          sendJson(res, 409, { error: 'Real Telegram session is active' });
+          return;
+        }
+        const demo = new MockTelegramTransport({ seedDemoFiles: true });
+        await this.initializeTransport(demo);
+        sendJson(res, 200, { authenticated: true, mode: 'demo', user: this.user });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/_telecloud/mount') {
+        const body = await readJsonBody<{ driveLetter?: string }>(req);
+        const status = await this.mountManager!.mount(body.driveLetter);
+        sendJson(res, 200, status);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/_telecloud/unmount') {
+        const status = await this.mountManager!.unmount();
+        sendJson(res, 200, status);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/_telecloud/cache/limit') {
+        const body = await readJsonBody<{ maxBytes?: number }>(req);
+        if (typeof body.maxBytes !== 'number' || body.maxBytes <= 0) {
+          sendJson(res, 400, { error: 'maxBytes must be a positive number' });
+          return;
+        }
+        await this.cache.setMaxBytes(body.maxBytes);
+        sendJson(res, 200, this.cache.getStats());
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/_telecloud/cache/clear') {
+        const cleared = await this.cache.clearClean();
+        sendJson(res, 200, { cleared, cache: this.cache.getStats() });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/_telecloud/vault/mount') {
+        const body = await readJsonBody<{ enabled?: boolean; password?: string }>(req);
+        if (!body.enabled) {
+          try {
+            await this.davServer?.flushPendingWrites();
+          } finally {
+            this.mountVault = false;
+            this.vaultKey = null;
+            this.davServer?.clearVaultMetaCache();
+          }
+          sendJson(res, 200, { vaultUnlocked: false, mountVault: false });
+          return;
+        }
+        if (!this.index.vaultConfig) {
+          sendJson(res, 400, { error: 'Vault not configured yet' });
+          return;
+        }
+        if (!body.password) {
+          sendJson(res, 400, { error: 'Vault password required' });
+          return;
+        }
+        this.vaultKey = await unlockVault(body.password, this.index.vaultConfig);
+        this.mountVault = true;
+        sendJson(res, 200, { vaultUnlocked: true, mountVault: true });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/_telecloud/sync') {
+        await this.pullMergePush();
+        sendJson(res, 200, { lastSyncedAt: this.lastSyncedAt, itemCount: this.index.items.length });
+        return;
+      }
+
+      sendJson(res, 404, { error: 'Not found' });
+    } catch (err) {
+      sendJson(res, 500, { error: err instanceof Error ? err.message : String(err) });
+    }
+  }
+}

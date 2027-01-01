@@ -1,0 +1,865 @@
+import { create } from 'zustand';
+import type {
+  AuthStep,
+  DriveItem,
+  DriveSection,
+  Locale,
+  TeleCloudIndex,
+  TelegramTransport,
+  TelegramUser,
+  ThemeMode,
+  TransferJob,
+} from '../types/drive';
+import {
+  clearAllCache,
+  loadCachedIndex,
+  loadSession,
+  saveCachedIndex,
+  saveSession,
+} from '../lib/cache';
+import {
+  PBKDF2_ITERATIONS,
+  createVaultConfig,
+  decryptVaultBuffer,
+  decryptVaultMetadata,
+  encryptVaultMetadata,
+  unlockVault,
+  type VaultItemMetadata,
+} from '../lib/crypto';
+import { detectDownloadStrategy, saveBytesToDevice } from '../lib/downloadHelper';
+import { DEFAULT_LOCALE, t } from '../lib/i18n';
+import { normalizePhoneNumber } from '../lib/phone';
+import {
+  createEmptyIndex,
+  mergeIndexes,
+  moveItem as moveItemInIndex,
+  permanentlyDeleteItem as permDeleteInIndex,
+  rebuildIndexFromCaptions,
+  restoreItem as restoreItemInIndex,
+  trashItem as trashItemInIndex,
+  upsertItem,
+} from '../lib/indexSync';
+import { GramJsTransport } from '../lib/telegram/gramJsTransport';
+import { MockTelegramTransport } from '../lib/telegram/mockTransport';
+import { TransferQueue } from '../lib/transferQueue';
+
+const CUSTOM_CREDS_KEY = 'telecloud:customApiCreds';
+const DEVICE_ID_KEY = 'telecloud:deviceId';
+const LOCALE_KEY = 'telecloud:locale';
+const THEME_KEY = 'telecloud:theme';
+const HAS_SESSION_KEY = 'telecloud:hasSession';
+const CACHED_USER_KEY = 'telecloud:cachedUser';
+
+function hasSavedSessionFlag(): boolean {
+  try {
+    return localStorage.getItem(HAS_SESSION_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function setSavedSessionFlag(user: TelegramUser | null): void {
+  try {
+    if (user) {
+      localStorage.setItem(HAS_SESSION_KEY, '1');
+      localStorage.setItem(CACHED_USER_KEY, JSON.stringify(user));
+    } else {
+      localStorage.removeItem(HAS_SESSION_KEY);
+      localStorage.removeItem(CACHED_USER_KEY);
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function loadCachedUser(): TelegramUser | null {
+  try {
+    const raw = localStorage.getItem(CACHED_USER_KEY);
+    return raw ? (JSON.parse(raw) as TelegramUser) : null;
+  } catch {
+    return null;
+  }
+}
+
+function getOrCreateDeviceId(): string {
+  try {
+    const existing = localStorage.getItem(DEVICE_ID_KEY);
+    if (existing) return existing;
+    const id = `web-${Math.random().toString(36).slice(2, 10)}`;
+    localStorage.setItem(DEVICE_ID_KEY, id);
+    return id;
+  } catch {
+    return 'web-ephemeral';
+  }
+}
+
+export function getConfiguredApiCredentials(): { apiId: number; apiHash: string } | null {
+  try {
+    const raw = localStorage.getItem(CUSTOM_CREDS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as { apiId?: number; apiHash?: string };
+      if (parsed.apiId && parsed.apiHash) {
+        return { apiId: Number(parsed.apiId), apiHash: String(parsed.apiHash) };
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  const envId = Number(import.meta.env.VITE_TELEGRAM_API_ID ?? 0);
+  const envHash = String(import.meta.env.VITE_TELEGRAM_API_HASH ?? '').trim();
+  if (envId > 0 && envHash.length > 0) {
+    return { apiId: envId, apiHash: envHash };
+  }
+  return null;
+}
+
+export function saveCustomApiCredentials(apiId: number, apiHash: string): void {
+  try {
+    if (!apiId || !apiHash.trim()) {
+      localStorage.removeItem(CUSTOM_CREDS_KEY);
+    } else {
+      localStorage.setItem(CUSTOM_CREDS_KEY, JSON.stringify({ apiId, apiHash: apiHash.trim() }));
+    }
+  } catch {
+    // ignore
+  }
+}
+
+let activeTransport: TelegramTransport | null = null;
+let activeQueue: TransferQueue | null = null;
+let unsubscribeQueue: (() => void) | null = null;
+let syncTimer: ReturnType<typeof setTimeout> | null = null;
+let toastTimer: ReturnType<typeof setTimeout> | null = null;
+let syncInFlight: Promise<void> | null = null;
+let syncDirty = false;
+let sessionGen = 0;
+let pendingQrPasswordResolver: ((pwd: string) => void) | null = null;
+
+export interface DriveStoreState {
+  authStep: AuthStep;
+  isRestoringSession: boolean;
+  mode: 'telegram' | 'demo' | null;
+  user: TelegramUser | null;
+  qrUrl: string | null;
+  authError: string | null;
+
+  index: TeleCloudIndex;
+  currentFolderId: string;
+  activeSection: DriveSection;
+  searchQuery: string;
+  viewMode: 'grid' | 'list';
+  isOnline: boolean;
+  isSyncing: boolean;
+  toastMessage: string | null;
+
+  locale: Locale;
+  theme: ThemeMode;
+
+  vaultKey: CryptoKey | null;
+  vaultMetaMap: Record<string, VaultItemMetadata>;
+
+  transfers: TransferJob[];
+  previewItemId: string | null;
+
+  // Actions
+  setLocale: (locale: Locale) => void;
+  setTheme: (theme: ThemeMode) => void;
+  setOnline: (online: boolean) => void;
+  setSection: (section: DriveSection) => void;
+  setCurrentFolderId: (folderId: string) => void;
+  setSearchQuery: (query: string) => void;
+  setViewMode: (mode: 'grid' | 'list') => void;
+  setPreviewItemId: (itemId: string | null) => void;
+  showToast: (message: string | null, durationMs?: number) => void;
+  resetAuthStep: () => void;
+
+  restoreSession: () => Promise<void>;
+  loginDemo: () => Promise<void>;
+  startTelegramPhoneAuth: (phone: string) => Promise<void>;
+  submitTelegramCode: (code: string) => Promise<void>;
+  submitTelegramPassword: (password: string) => Promise<void>;
+  startTelegramQrAuth: () => Promise<void>;
+  logout: () => Promise<void>;
+
+  setupVault: (password: string, iterations?: number) => Promise<void>;
+  unlockVaultSession: (password: string) => Promise<void>;
+  lockVault: () => void;
+
+  createFolder: (name: string) => Promise<string>;
+  renameItem: (itemId: string, newName: string) => Promise<void>;
+  moveItem: (itemId: string, newParentId: string) => Promise<void>;
+  toggleStar: (itemId: string) => Promise<void>;
+  trashItem: (itemId: string) => Promise<void>;
+  restoreItem: (itemId: string) => Promise<void>;
+  permanentlyDeleteItem: (itemId: string) => Promise<void>;
+  uploadFiles: (files: FileList | File[]) => Promise<void>;
+  downloadItem: (itemId: string) => Promise<void>;
+  fetchItemBytes: (itemId: string) => Promise<Uint8Array>;
+  pauseTransfer: (jobId: string) => void;
+  resumeTransfer: (jobId: string) => void;
+  cancelTransfer: (jobId: string) => void;
+  clearFinishedTransfers: () => void;
+  rebuildIndexFromChannel: () => Promise<void>;
+  syncNow: () => Promise<void>;
+}
+
+function getInitialLocale(): Locale {
+  try {
+    const saved = localStorage.getItem(LOCALE_KEY);
+    if (saved === 'tr' || saved === 'en') return saved;
+  } catch {
+    // ignore
+  }
+  return DEFAULT_LOCALE;
+}
+
+function getInitialTheme(): ThemeMode {
+  try {
+    const saved = localStorage.getItem(THEME_KEY);
+    if (saved === 'light' || saved === 'dark') return saved;
+  } catch {
+    // ignore
+  }
+  return 'dark';
+}
+
+export const useDriveStore = create<DriveStoreState>((set, get) => {
+  const assertOnline = () => {
+    if (!get().isOnline) {
+      throw new Error(t('drive.offlineMutationError', get().locale));
+    }
+  };
+
+  const scheduleRemoteSync = (nextIndex: TeleCloudIndex, immediate = false) => {
+    const ns = activeTransport?.mode ?? get().mode ?? 'telegram';
+    void saveCachedIndex(nextIndex, ns);
+    if (!activeTransport || !get().isOnline) return;
+    if (syncTimer) clearTimeout(syncTimer);
+
+    const flushSync = async () => {
+      if (syncInFlight) {
+        syncDirty = true;
+        return;
+      }
+      const runLoop = async () => {
+        do {
+          syncDirty = false;
+          if (!activeTransport || !get().isOnline) return;
+          set({ isSyncing: true });
+          try {
+            await activeTransport.savePinnedIndex(get().index);
+          } catch (err) {
+            set({
+              toastMessage: err instanceof Error ? err.message : String(err),
+            });
+          } finally {
+            set({ isSyncing: false });
+          }
+        } while (syncDirty);
+      };
+      syncInFlight = runLoop().finally(() => {
+        syncInFlight = null;
+      });
+      await syncInFlight;
+    };
+
+    if (immediate) {
+      void flushSync();
+    } else {
+      syncTimer = setTimeout(() => {
+        void flushSync();
+      }, 600);
+    }
+  };
+
+  const hydrateVaultMetadata = async (masterKey: CryptoKey, items: DriveItem[]) => {
+    const nextMap: Record<string, VaultItemMetadata> = {};
+    for (const item of items) {
+      if (item.isVault && item.encryptedMeta) {
+        try {
+          nextMap[item.id] = await decryptVaultMetadata(masterKey, item.encryptedMeta);
+        } catch {
+          // ignore corrupted metadata entries
+        }
+      }
+    }
+    set({ vaultMetaMap: nextMap });
+  };
+
+  const bindTransport = async (transport: TelegramTransport) => {
+    const myGen = ++sessionGen;
+    activeTransport = transport;
+    if (unsubscribeQueue) unsubscribeQueue();
+    activeQueue?.cancelAll();
+
+    activeQueue = new TransferQueue(transport, {
+      onUploadComplete: async (item) => {
+        if (sessionGen !== myGen) return;
+        const nextIndex = upsertItem(get().index, item);
+        set({ index: nextIndex });
+        const key = get().vaultKey;
+        if (key && item.isVault && item.encryptedMeta) {
+          try {
+            const meta = await decryptVaultMetadata(key, item.encryptedMeta);
+            set((s) => ({ vaultMetaMap: { ...s.vaultMetaMap, [item.id]: meta } }));
+          } catch {
+            // ignore
+          }
+        }
+        scheduleRemoteSync(nextIndex, true);
+      },
+      onDownloadComplete: async (item, bytes, filename) => {
+        if (sessionGen !== myGen) return;
+        const meta = get().vaultMetaMap[item.id];
+        const mime = meta?.mimeType ?? item.mimeType;
+        await saveBytesToDevice(bytes, filename, mime);
+      },
+    });
+    unsubscribeQueue = activeQueue.subscribe((jobs) => {
+      if (sessionGen === myGen) set({ transfers: jobs });
+    });
+
+    await transport.ensureStorageChannel();
+    const user = await transport.getCurrentUser();
+    const localCached = await loadCachedIndex(transport.mode);
+    const remoteIndex = await transport.loadPinnedIndex();
+
+    const deviceId = getOrCreateDeviceId();
+    let finalIndex: TeleCloudIndex;
+    if (localCached && remoteIndex) {
+      finalIndex = mergeIndexes(localCached, remoteIndex);
+    } else if (remoteIndex) {
+      finalIndex = remoteIndex;
+    } else if (localCached) {
+      finalIndex = localCached;
+    } else {
+      finalIndex = createEmptyIndex(deviceId);
+    }
+
+    await saveCachedIndex(finalIndex, transport.mode);
+    const session = transport.getSessionString();
+    if (session && transport.mode === 'telegram') {
+      await saveSession(session);
+      setSavedSessionFlag(user);
+    }
+
+    set({
+      authStep: 'authenticated',
+      isRestoringSession: false,
+      mode: transport.mode,
+      user,
+      qrUrl: null,
+      authError: null,
+      index: finalIndex,
+    });
+  };
+
+  return {
+    authStep: 'idle',
+    isRestoringSession: hasSavedSessionFlag(),
+    mode: null,
+    user: null,
+    qrUrl: null,
+    authError: null,
+
+    index: createEmptyIndex(getOrCreateDeviceId()),
+    currentFolderId: 'root',
+    activeSection: 'files',
+    searchQuery: '',
+    viewMode: 'grid',
+    isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
+    isSyncing: false,
+    toastMessage: null,
+
+    locale: getInitialLocale(),
+    theme: getInitialTheme(),
+
+    vaultKey: null,
+    vaultMetaMap: {},
+
+    transfers: [],
+    previewItemId: null,
+
+    setLocale: (locale) => {
+      try {
+        localStorage.setItem(LOCALE_KEY, locale);
+      } catch {
+        // ignore
+      }
+      set({ locale });
+    },
+
+    setTheme: (theme) => {
+      try {
+        localStorage.setItem(THEME_KEY, theme);
+      } catch {
+        // ignore
+      }
+      set({ theme });
+    },
+
+    setOnline: (online) => set({ isOnline: online }),
+    setSection: (activeSection) => set({ activeSection, currentFolderId: 'root' }),
+    setCurrentFolderId: (currentFolderId) => set({ currentFolderId }),
+    setSearchQuery: (searchQuery) => set({ searchQuery }),
+    setViewMode: (viewMode) => set({ viewMode }),
+    setPreviewItemId: (previewItemId) => set({ previewItemId }),
+    showToast: (toastMessage, durationMs = 3500) => {
+      if (toastTimer) clearTimeout(toastTimer);
+      set({ toastMessage });
+      if (toastMessage && durationMs > 0) {
+        toastTimer = setTimeout(() => {
+          set({ toastMessage: null });
+        }, durationMs);
+      }
+    },
+    resetAuthStep: () => {
+      pendingQrPasswordResolver = null;
+      set({ authStep: 'idle', qrUrl: null, authError: null });
+    },
+
+    restoreSession: async () => {
+      const creds = getConfiguredApiCredentials();
+      const savedSession = await loadSession();
+      if (!savedSession) {
+        setSavedSessionFlag(null);
+        set({ isRestoringSession: false });
+        return;
+      }
+
+      // Immediately open cached workspace on F5 so login screen NEVER flashes!
+      const cached = await loadCachedIndex('telegram');
+      const cachedUser = loadCachedUser() ?? { id: 'cached', firstName: 'TeleCloud' };
+      if (cached) {
+        set({
+          authStep: 'authenticated',
+          isRestoringSession: false,
+          mode: 'telegram',
+          index: cached,
+          user: cachedUser,
+          isSyncing: get().isOnline,
+        });
+      }
+
+      if (!get().isOnline) {
+        set({ isRestoringSession: false, isSyncing: false });
+        return;
+      }
+
+      if (!creds) {
+        set({ isRestoringSession: false, isSyncing: false });
+        return;
+      }
+
+      try {
+        const transport = new GramJsTransport(creds);
+        const authorized = await transport.connect(savedSession);
+        if (authorized) {
+          await bindTransport(transport);
+        } else {
+          // Session truly revoked on Telegram -> clean reset to login
+          setSavedSessionFlag(null);
+          set({ authStep: 'idle', isRestoringSession: false, isSyncing: false });
+        }
+      } catch {
+        // Transient network issue: keep cached read-only view open
+        set({
+          isRestoringSession: false,
+          isSyncing: false,
+          ...(cached ? { isOnline: false } : {}),
+        });
+      }
+    },
+
+    loginDemo: async () => {
+      const transport = new MockTelegramTransport({ seedDemoFiles: true });
+      await transport.connect();
+      await bindTransport(transport);
+    },
+
+    startTelegramPhoneAuth: async (phone) => {
+      const creds = getConfiguredApiCredentials();
+      if (!creds) {
+        const msg = t('auth.setupBanner', get().locale);
+        set({ authError: msg });
+        throw new Error(msg);
+      }
+      set({ authError: null });
+      const normalized = normalizePhoneNumber(phone);
+      const transport = new GramJsTransport(creds);
+      activeTransport = transport;
+      try {
+        await transport.startPhoneAuth(normalized);
+        set({ authStep: 'phone_code_required' });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        set({ authError: msg });
+        throw err;
+      }
+    },
+
+    submitTelegramCode: async (code) => {
+      if (!activeTransport) throw new Error('No active login session');
+      set({ authError: null });
+      try {
+        const res = await activeTransport.submitPhoneCode(code);
+        if (res === 'password_required') {
+          set({ authStep: 'password_required' });
+        } else {
+          await bindTransport(activeTransport);
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        set({ authError: msg });
+        throw err;
+      }
+    },
+
+    submitTelegramPassword: async (password) => {
+      if (pendingQrPasswordResolver) {
+        const resolve = pendingQrPasswordResolver;
+        pendingQrPasswordResolver = null;
+        resolve(password);
+        return;
+      }
+      if (!activeTransport) throw new Error('No active login session');
+      set({ authError: null });
+      try {
+        await activeTransport.submitPassword(password);
+        await bindTransport(activeTransport);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        set({ authError: msg });
+        throw err;
+      }
+    },
+
+    startTelegramQrAuth: async () => {
+      const creds = getConfiguredApiCredentials();
+      if (!creds) {
+        const msg = t('auth.setupBanner', get().locale);
+        set({ authError: msg });
+        throw new Error(msg);
+      }
+      set({ authError: null, authStep: 'qr_waiting', qrUrl: null });
+      const transport = new GramJsTransport(creds);
+      activeTransport = transport;
+      try {
+        await transport.startQrAuth(
+          (url) => set({ qrUrl: url }),
+          () =>
+            new Promise<string>((resolve) => {
+              pendingQrPasswordResolver = resolve;
+              set({ authStep: 'password_required', qrUrl: null });
+            }),
+        );
+        await bindTransport(transport);
+      } catch (err) {
+        pendingQrPasswordResolver = null;
+        const msg = err instanceof Error ? err.message : String(err);
+        set({ authError: msg, authStep: 'idle', qrUrl: null });
+        throw err;
+      }
+    },
+
+    logout: async () => {
+      sessionGen++;
+      pendingQrPasswordResolver = null;
+      if (syncTimer) clearTimeout(syncTimer);
+      syncDirty = false;
+      if (unsubscribeQueue) unsubscribeQueue();
+      unsubscribeQueue = null;
+      if (activeQueue) {
+        activeQueue.cancelAll();
+        activeQueue = null;
+      }
+      if (activeTransport) {
+        await activeTransport.disconnect();
+        activeTransport = null;
+      }
+      await clearAllCache();
+      setSavedSessionFlag(null);
+      set({
+        authStep: 'idle',
+        isRestoringSession: false,
+        mode: null,
+        user: null,
+        qrUrl: null,
+        authError: null,
+        index: createEmptyIndex(getOrCreateDeviceId()),
+        currentFolderId: 'root',
+        activeSection: 'files',
+        searchQuery: '',
+        vaultKey: null,
+        vaultMetaMap: {},
+        transfers: [],
+        previewItemId: null,
+      });
+    },
+
+    setupVault: async (password, iterations = PBKDF2_ITERATIONS) => {
+      assertOnline();
+      const { config, masterKey } = await createVaultConfig(password, iterations);
+      const nextIndex: TeleCloudIndex = {
+        ...get().index,
+        updatedAt: Date.now(),
+        vaultConfig: config,
+      };
+      set({ index: nextIndex, vaultKey: masterKey });
+      await hydrateVaultMetadata(masterKey, nextIndex.items);
+      scheduleRemoteSync(nextIndex, true);
+    },
+
+    unlockVaultSession: async (password) => {
+      const config = get().index.vaultConfig;
+      if (!config) throw new Error('Vault not configured');
+      const masterKey = await unlockVault(password, config);
+      set({ vaultKey: masterKey });
+      await hydrateVaultMetadata(masterKey, get().index.items);
+    },
+
+    lockVault: () => set({ vaultKey: null, vaultMetaMap: {} }),
+
+    createFolder: async (name) => {
+      assertOnline();
+      const trimmed = name.trim();
+      if (!trimmed) throw new Error('Folder name required');
+      const now = Date.now();
+      const id =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `folder-${now}-${Math.random().toString(36).slice(2, 8)}`;
+
+      const isVault = get().activeSection === 'vault';
+      let storedName = trimmed;
+      let encryptedMeta: string | null = null;
+      if (isVault) {
+        const key = get().vaultKey;
+        if (!key) throw new Error('Vault must be unlocked');
+        storedName = `vault-${id.slice(0, 8)}`;
+        encryptedMeta = await encryptVaultMetadata(key, {
+          name: trimmed,
+          mimeType: 'inode/directory',
+        });
+      }
+
+      const item: DriveItem = {
+        id,
+        type: 'folder',
+        name: storedName,
+        parentId: get().currentFolderId,
+        size: 0,
+        mimeType: 'inode/directory',
+        createdAt: now,
+        updatedAt: now,
+        trashedAt: null,
+        starred: false,
+        isVault,
+        encryptedMeta,
+        chunks: [],
+      };
+      const nextIndex = upsertItem(get().index, item, now);
+      set((s) => ({
+        index: nextIndex,
+        vaultMetaMap: isVault
+          ? { ...s.vaultMetaMap, [id]: { name: trimmed, mimeType: 'inode/directory' } }
+          : s.vaultMetaMap,
+      }));
+      scheduleRemoteSync(nextIndex);
+      return id;
+    },
+
+    renameItem: async (itemId, newName) => {
+      assertOnline();
+      const trimmed = newName.trim();
+      if (!trimmed) return;
+      const target = get().index.items.find((i) => i.id === itemId);
+      if (!target) return;
+      const now = Date.now();
+
+      if (target.isVault) {
+        const key = get().vaultKey;
+        if (!key) throw new Error('Vault must be unlocked');
+        const prevMeta = get().vaultMetaMap[itemId] ?? {
+          name: target.name,
+          mimeType: target.mimeType,
+        };
+        const updatedMeta: VaultItemMetadata = { ...prevMeta, name: trimmed };
+        const encryptedMeta = await encryptVaultMetadata(key, updatedMeta);
+        const updated: DriveItem = {
+          ...target,
+          name: `vault-${target.id.slice(0, 8)}`,
+          encryptedMeta,
+          updatedAt: now,
+        };
+        const nextIndex = upsertItem(get().index, updated, now);
+        set((s) => ({
+          index: nextIndex,
+          vaultMetaMap: { ...s.vaultMetaMap, [itemId]: updatedMeta },
+        }));
+        scheduleRemoteSync(nextIndex);
+        return;
+      }
+
+      const updated: DriveItem = { ...target, name: trimmed, updatedAt: now };
+      const nextIndex = upsertItem(get().index, updated, now);
+      set({ index: nextIndex });
+      scheduleRemoteSync(nextIndex);
+    },
+
+    moveItem: async (itemId, newParentId) => {
+      assertOnline();
+      const nextIndex = moveItemInIndex(get().index, itemId, newParentId);
+      set({ index: nextIndex });
+      scheduleRemoteSync(nextIndex);
+    },
+
+    toggleStar: async (itemId) => {
+      assertOnline();
+      const target = get().index.items.find((i) => i.id === itemId);
+      if (!target) return;
+      const now = Date.now();
+      const updated: DriveItem = { ...target, starred: !target.starred, updatedAt: now };
+      const nextIndex = upsertItem(get().index, updated, now);
+      set({ index: nextIndex });
+      scheduleRemoteSync(nextIndex);
+    },
+
+    trashItem: async (itemId) => {
+      assertOnline();
+      const nextIndex = trashItemInIndex(get().index, itemId);
+      set({ index: nextIndex });
+      scheduleRemoteSync(nextIndex);
+    },
+
+    restoreItem: async (itemId) => {
+      assertOnline();
+      const nextIndex = restoreItemInIndex(get().index, itemId);
+      set({ index: nextIndex });
+      scheduleRemoteSync(nextIndex);
+    },
+
+    permanentlyDeleteItem: async (itemId) => {
+      assertOnline();
+      const { index: nextIndex, removedMessageIds } = permDeleteInIndex(get().index, itemId);
+      if (activeTransport && removedMessageIds.length > 0) {
+        await activeTransport.deleteMessages(removedMessageIds);
+      }
+      set({ index: nextIndex });
+      scheduleRemoteSync(nextIndex, true);
+    },
+
+    uploadFiles: async (files) => {
+      assertOnline();
+      if (!activeQueue) return;
+      const isVault = get().activeSection === 'vault';
+      const vaultKey = get().vaultKey ?? undefined;
+      const parentId = get().currentFolderId;
+
+      for (const file of Array.from(files)) {
+        activeQueue.enqueueUpload({
+          file,
+          name: file.name,
+          mimeType: file.type || 'application/octet-stream',
+          parentId,
+          isVault,
+          vaultKey,
+        });
+      }
+    },
+
+    downloadItem: async (itemId) => {
+      if (!activeQueue) return;
+      const item = get().index.items.find((i) => i.id === itemId);
+      if (!item || item.type !== 'file') return;
+      if (detectDownloadStrategy() === 'blob-warn' && item.size > 100 * 1024 * 1024) {
+        set({ toastMessage: t('transfer.iosLargeWarning', get().locale) });
+      }
+      const resolvedName = get().vaultMetaMap[item.id]?.name ?? item.name;
+      activeQueue.enqueueDownload({
+        item,
+        vaultKey: get().vaultKey ?? undefined,
+        resolvedName,
+      });
+    },
+
+    fetchItemBytes: async (itemId) => {
+      if (!activeTransport) throw new Error('Not connected');
+      const item = get().index.items.find((i) => i.id === itemId);
+      if (!item || item.type !== 'file') throw new Error('File not found');
+      const sortedChunks = [...item.chunks].sort((a, b) => a.partIndex - b.partIndex);
+      const buffers: Uint8Array[] = [];
+      for (const chunk of sortedChunks) {
+        buffers.push(await activeTransport.downloadFile({ messageId: chunk.messageId }));
+      }
+      const total = buffers.reduce((s, b) => s + b.byteLength, 0);
+      const combined = new Uint8Array(total);
+      let offset = 0;
+      for (const b of buffers) {
+        combined.set(b, offset);
+        offset += b.byteLength;
+      }
+      if (item.isVault) {
+        const key = get().vaultKey;
+        if (!key) throw new Error('Vault locked');
+        return decryptVaultBuffer(key, combined);
+      }
+      return combined;
+    },
+
+    pauseTransfer: (jobId) => activeQueue?.pause(jobId),
+    resumeTransfer: (jobId) => activeQueue?.resume(jobId),
+    cancelTransfer: (jobId) => activeQueue?.cancel(jobId),
+    clearFinishedTransfers: () => activeQueue?.clearFinished(),
+
+    rebuildIndexFromChannel: async () => {
+      assertOnline();
+      if (!activeTransport) return;
+      set({ isSyncing: true });
+      try {
+        const current = get().index;
+        const messages = await activeTransport.listChannelMessages();
+        const rebuilt = rebuildIndexFromCaptions(messages, getOrCreateDeviceId());
+        const merged = mergeIndexes(current, rebuilt);
+        // Preserve existing encryptedMeta / flags on matching items
+        const existingMap = new Map(current.items.map((i) => [i.id, i]));
+        const enrichedItems = merged.items.map((item) => {
+          const prev = existingMap.get(item.id);
+          if (!prev) return item;
+          return {
+            ...item,
+            encryptedMeta: prev.encryptedMeta ?? item.encryptedMeta,
+            starred: prev.starred,
+            trashedAt: prev.trashedAt,
+          };
+        });
+        const finalIndex: TeleCloudIndex = {
+          ...merged,
+          vaultConfig: current.vaultConfig ?? merged.vaultConfig,
+          items: enrichedItems,
+        };
+        set({ index: finalIndex });
+        await saveCachedIndex(finalIndex, activeTransport.mode);
+        await activeTransport.savePinnedIndex(finalIndex);
+        set({ toastMessage: t('settings.rebuiltSuccess', get().locale) });
+      } finally {
+        set({ isSyncing: false });
+      }
+    },
+
+    syncNow: async () => {
+      if (!activeTransport || !get().isOnline) return;
+      set({ isSyncing: true });
+      try {
+        const remote = await activeTransport.loadPinnedIndex();
+        if (remote) {
+          const merged = mergeIndexes(get().index, remote);
+          set({ index: merged });
+          await saveCachedIndex(merged, activeTransport.mode);
+        }
+      } finally {
+        set({ isSyncing: false });
+      }
+    },
+  };
+});
