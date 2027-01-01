@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="./assets/banner-header.svg" alt="TeleCloud — Unlimited Private Cloud & Virtual T: Drive" width="100%" />
+<img src="./assets/telecloud-header.svg" alt="TeleCloud — Unlimited Private Cloud & Virtual T: Drive" width="100%" />
 
 <br />
 <br />
