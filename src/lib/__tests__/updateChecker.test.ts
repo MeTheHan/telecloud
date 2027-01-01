@@ -49,6 +49,43 @@ describe('In-App Update Checker', () => {
     expect(await checkForAppUpdate('1.1.0')).toBeNull();
   });
 
+  it('selects OS-appropriate installer asset (.dmg on macOS, .AppImage on Linux)', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        tag_name: 'v1.2.0',
+        name: 'TeleCloud v1.2.0',
+        html_url: 'https://github.com/MeTheHan/telecloud/releases/tag/v1.2.0',
+        assets: [
+          {
+            name: 'TeleCloud_1.2.0_x64-setup.exe',
+            browser_download_url: 'https://github.com/MeTheHan/telecloud/releases/download/v1.2.0/TeleCloud_1.2.0_x64-setup.exe',
+          },
+          {
+            name: 'TeleCloud_1.2.0_aarch64.dmg',
+            browser_download_url: 'https://github.com/MeTheHan/telecloud/releases/download/v1.2.0/TeleCloud_1.2.0_aarch64.dmg',
+          },
+          {
+            name: 'TeleCloud_1.2.0_amd64.AppImage',
+            browser_download_url: 'https://github.com/MeTheHan/telecloud/releases/download/v1.2.0/TeleCloud_1.2.0_amd64.AppImage',
+          },
+        ],
+      }),
+    } as Response);
+
+    const mac = await checkForAppUpdate('1.1.0', 'macos');
+    expect(mac?.downloadUrl).toContain('.dmg');
+    expect(mac?.isDirectWindowsExe).toBe(false);
+
+    const linux = await checkForAppUpdate('1.1.0', 'linux');
+    expect(linux?.downloadUrl).toContain('.AppImage');
+    expect(linux?.isDirectWindowsExe).toBe(false);
+
+    const win = await checkForAppUpdate('1.1.0', 'windows');
+    expect(win?.downloadUrl).toContain('.exe');
+    expect(win?.isDirectWindowsExe).toBe(true);
+  });
+
   it('returns null when up to date or when GitHub API fails', async () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
       ok: true,

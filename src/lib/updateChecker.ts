@@ -3,11 +3,35 @@ export const APP_VERSION = '1.1.0';
 const LATEST_RELEASE_API = 'https://api.github.com/repos/MeTheHan/telecloud/releases/latest';
 const DISMISSED_VERSION_KEY = 'telecloud:dismissedUpdateVersion';
 
+export type DetectedOS = 'windows' | 'macos' | 'linux';
+
 export interface AppUpdateInfo {
   version: string;
   title: string;
   releaseUrl: string;
   downloadUrl: string;
+  isDirectWindowsExe: boolean;
+}
+
+export function detectPlatformOS(userAgent?: string): DetectedOS {
+  const ua = (userAgent ?? (typeof navigator !== 'undefined' ? navigator.userAgent : '')).toLowerCase();
+  if (ua.includes('mac os') || ua.includes('macintosh')) return 'macos';
+  if (ua.includes('linux') && !ua.includes('android')) return 'linux';
+  return 'windows';
+}
+
+export async function invokeDesktopUpdate(downloadUrl: string): Promise<void> {
+  const tauri = (
+    window as unknown as {
+      __TAURI_INTERNALS__?: {
+        invoke?: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+      };
+    }
+  ).__TAURI_INTERNALS__;
+  if (!tauri?.invoke) {
+    throw new Error('Tauri invoke bridge unavailable');
+  }
+  await tauri.invoke('install_desktop_update', { downloadUrl });
 }
 
 function parseSemver(raw: string): [number, number, number] | null {
@@ -58,6 +82,7 @@ interface GitHubReleasePayload {
 
 export async function checkForAppUpdate(
   currentVersion: string = APP_VERSION,
+  platformOverride?: DetectedOS,
 ): Promise<AppUpdateInfo | null> {
   try {
     const res = await fetch(LATEST_RELEASE_API, {
@@ -73,18 +98,36 @@ export async function checkForAppUpdate(
 
     const releaseUrl =
       data.html_url || `https://github.com/MeTheHan/telecloud/releases/tag/${tag}`;
-    const exeAsset = data.assets?.find(
-      (a) =>
-        typeof a.name === 'string' &&
-        a.name.toLowerCase().endsWith('.exe') &&
-        typeof a.browser_download_url === 'string',
+    const assets = data.assets ?? [];
+    const os = platformOverride ?? detectPlatformOS();
+
+    const findExt = (ext: string) =>
+      assets.find(
+        (a) =>
+          typeof a.name === 'string' &&
+          a.name.toLowerCase().endsWith(ext) &&
+          typeof a.browser_download_url === 'string',
+      );
+
+    let matchedAsset: GitHubReleaseAsset | undefined;
+    if (os === 'macos') {
+      matchedAsset = findExt('.dmg');
+    } else if (os === 'linux') {
+      matchedAsset = findExt('.appimage') ?? findExt('.deb');
+    } else {
+      matchedAsset = findExt('.exe');
+    }
+
+    const isDirectWindowsExe = Boolean(
+      os === 'windows' && matchedAsset?.browser_download_url?.toLowerCase().endsWith('.exe'),
     );
 
     return {
       version: cleanVersion,
       title: data.name || `TeleCloud v${cleanVersion}`,
       releaseUrl,
-      downloadUrl: exeAsset?.browser_download_url ?? releaseUrl,
+      downloadUrl: matchedAsset?.browser_download_url ?? releaseUrl,
+      isDirectWindowsExe,
     };
   } catch {
     return null;

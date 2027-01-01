@@ -26,6 +26,7 @@ import { fetchDaemonStatus, isTauriDesktop } from '../lib/daemonClient';
 import {
   checkForAppUpdate,
   dismissUpdateVersion,
+  invokeDesktopUpdate,
   type AppUpdateInfo,
 } from '../lib/updateChecker';
 import { t } from '../lib/i18n';
@@ -82,6 +83,7 @@ export function DriveLayout() {
   const [drawerMoving, setDrawerMoving] = useState<DriveItem | null>(null);
   const [hasDesktopDrive, setHasDesktopDrive] = useState(() => isTauriDesktop());
   const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
   const pwa = usePwaInstall();
 
   useEffect(() => {
@@ -350,14 +352,36 @@ export function DriveLayout() {
                   </span>
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
-                  <a
-                    href={isTauriDesktop() ? updateInfo.downloadUrl : updateInfo.releaseUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="px-3 py-1 rounded-xl bg-gradient-to-r from-sky-500 to-indigo-500 hover:from-sky-400 hover:to-indigo-400 text-white font-semibold transition-all"
-                  >
-                    {t('update.download', locale)}
-                  </a>
+                  {isTauriDesktop() && updateInfo.isDirectWindowsExe ? (
+                    <button
+                      type="button"
+                      disabled={installingUpdate}
+                      onClick={async () => {
+                        setInstallingUpdate(true);
+                        try {
+                          await invokeDesktopUpdate(updateInfo.downloadUrl);
+                        } catch (err) {
+                          setInstallingUpdate(false);
+                          showToast(err instanceof Error ? err.message : String(err));
+                          window.open(updateInfo.releaseUrl, '_blank', 'noopener,noreferrer');
+                        }
+                      }}
+                      className="px-3 py-1 rounded-xl bg-gradient-to-r from-sky-500 to-indigo-500 hover:from-sky-400 hover:to-indigo-400 text-white font-semibold transition-all cursor-pointer disabled:opacity-60"
+                    >
+                      {installingUpdate
+                        ? t('update.installing', locale)
+                        : t('update.download', locale)}
+                    </button>
+                  ) : (
+                    <a
+                      href={isTauriDesktop() ? updateInfo.downloadUrl : updateInfo.releaseUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="px-3 py-1 rounded-xl bg-gradient-to-r from-sky-500 to-indigo-500 hover:from-sky-400 hover:to-indigo-400 text-white font-semibold transition-all"
+                    >
+                      {t('update.download', locale)}
+                    </a>
+                  )}
                   <button
                     type="button"
                     onClick={() => {
