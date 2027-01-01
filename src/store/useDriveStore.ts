@@ -4,6 +4,9 @@ import type {
   DriveItem,
   DriveSection,
   Locale,
+  MediaFilter,
+  SortDirection,
+  SortField,
   TeleCloudIndex,
   TelegramTransport,
   TelegramUser,
@@ -41,6 +44,7 @@ import {
 } from '../lib/indexSync';
 import { GramJsTransport } from '../lib/telegram/gramJsTransport';
 import { MockTelegramTransport } from '../lib/telegram/mockTransport';
+import { clearAllThumbnails, clearVaultThumbnails } from '../lib/thumbnails';
 import { TransferQueue } from '../lib/transferQueue';
 
 const CUSTOM_CREDS_KEY = 'telecloud:customApiCreds';
@@ -93,7 +97,7 @@ function getOrCreateDeviceId(): string {
   }
 }
 
-export function getConfiguredApiCredentials(): { apiId: number; apiHash: string } | null {
+export function getCustomApiCredentialsOnly(): { apiId: number; apiHash: string } | null {
   try {
     const raw = localStorage.getItem(CUSTOM_CREDS_KEY);
     if (raw) {
@@ -105,6 +109,12 @@ export function getConfiguredApiCredentials(): { apiId: number; apiHash: string 
   } catch {
     // ignore storage errors
   }
+  return null;
+}
+
+export function getConfiguredApiCredentials(): { apiId: number; apiHash: string } | null {
+  const custom = getCustomApiCredentialsOnly();
+  if (custom) return custom;
   const envId = Number(import.meta.env.VITE_TELEGRAM_API_ID ?? 0);
   const envHash = String(import.meta.env.VITE_TELEGRAM_API_HASH ?? '').trim();
   if (envId > 0 && envHash.length > 0) {
@@ -148,6 +158,12 @@ export interface DriveStoreState {
   activeSection: DriveSection;
   searchQuery: string;
   viewMode: 'grid' | 'list';
+  sortBy: SortField;
+  sortDir: SortDirection;
+  selectedIds: string[];
+  detailsItemId: string | null;
+  commandPaletteOpen: boolean;
+  mediaFilter: MediaFilter;
   isOnline: boolean;
   isSyncing: boolean;
   toastMessage: string | null;
@@ -169,6 +185,14 @@ export interface DriveStoreState {
   setCurrentFolderId: (folderId: string) => void;
   setSearchQuery: (query: string) => void;
   setViewMode: (mode: 'grid' | 'list') => void;
+  setSort: (field: SortField, dir?: SortDirection) => void;
+  toggleSelectItem: (id: string) => void;
+  selectRange: (orderedIds: string[], targetId: string) => void;
+  selectAll: (ids: string[]) => void;
+  clearSelection: () => void;
+  setDetailsItemId: (itemId: string | null) => void;
+  setCommandPaletteOpen: (open: boolean) => void;
+  setMediaFilter: (filter: MediaFilter) => void;
   setPreviewItemId: (itemId: string | null) => void;
   showToast: (message: string | null, durationMs?: number) => void;
   resetAuthStep: () => void;
@@ -192,6 +216,12 @@ export interface DriveStoreState {
   trashItem: (itemId: string) => Promise<void>;
   restoreItem: (itemId: string) => Promise<void>;
   permanentlyDeleteItem: (itemId: string) => Promise<void>;
+  batchStar: (ids: string[], starred: boolean) => Promise<void>;
+  batchMove: (ids: string[], newParentId: string) => Promise<void>;
+  batchTrash: (ids: string[]) => Promise<void>;
+  batchRestore: (ids: string[]) => Promise<void>;
+  batchPermanentDelete: (ids: string[]) => Promise<void>;
+  emptyTrash: () => Promise<{ deletedCount: number; skippedLockedVaultCount: number }>;
   uploadFiles: (files: FileList | File[]) => Promise<void>;
   downloadItem: (itemId: string) => Promise<void>;
   fetchItemBytes: (itemId: string) => Promise<Uint8Array>;
@@ -367,6 +397,12 @@ export const useDriveStore = create<DriveStoreState>((set, get) => {
     activeSection: 'files',
     searchQuery: '',
     viewMode: 'grid',
+    sortBy: 'name',
+    sortDir: 'asc',
+    selectedIds: [],
+    detailsItemId: null,
+    commandPaletteOpen: false,
+    mediaFilter: 'all',
     isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
     isSyncing: false,
     toastMessage: null,
@@ -399,10 +435,40 @@ export const useDriveStore = create<DriveStoreState>((set, get) => {
     },
 
     setOnline: (online) => set({ isOnline: online }),
-    setSection: (activeSection) => set({ activeSection, currentFolderId: 'root' }),
-    setCurrentFolderId: (currentFolderId) => set({ currentFolderId }),
-    setSearchQuery: (searchQuery) => set({ searchQuery }),
+    setSection: (activeSection) =>
+      set({ activeSection, currentFolderId: 'root', selectedIds: [] }),
+    setCurrentFolderId: (currentFolderId) => set({ currentFolderId, selectedIds: [] }),
+    setSearchQuery: (searchQuery) => set({ searchQuery, selectedIds: [] }),
     setViewMode: (viewMode) => set({ viewMode }),
+    setSort: (field, dir) =>
+      set((s) => ({
+        sortBy: field,
+        sortDir: dir ?? (s.sortBy === field ? (s.sortDir === 'asc' ? 'desc' : 'asc') : 'asc'),
+      })),
+    toggleSelectItem: (id) =>
+      set((s) => ({
+        selectedIds: s.selectedIds.includes(id)
+          ? s.selectedIds.filter((x) => x !== id)
+          : [...s.selectedIds, id],
+      })),
+    selectRange: (orderedIds, targetId) =>
+      set((s) => {
+        const targetIdx = orderedIds.indexOf(targetId);
+        if (targetIdx === -1) return s;
+        const lastSelected = s.selectedIds[s.selectedIds.length - 1];
+        const anchorIdx = lastSelected ? orderedIds.indexOf(lastSelected) : -1;
+        if (anchorIdx === -1) {
+          return { selectedIds: Array.from(new Set([...s.selectedIds, targetId])) };
+        }
+        const [start, end] = anchorIdx < targetIdx ? [anchorIdx, targetIdx] : [targetIdx, anchorIdx];
+        const range = orderedIds.slice(start, end + 1);
+        return { selectedIds: Array.from(new Set([...s.selectedIds, ...range])) };
+      }),
+    selectAll: (ids) => set({ selectedIds: Array.from(new Set(ids)) }),
+    clearSelection: () => set({ selectedIds: [] }),
+    setDetailsItemId: (detailsItemId) => set({ detailsItemId }),
+    setCommandPaletteOpen: (commandPaletteOpen) => set({ commandPaletteOpen }),
+    setMediaFilter: (mediaFilter) => set({ mediaFilter }),
     setPreviewItemId: (previewItemId) => set({ previewItemId }),
     showToast: (toastMessage, durationMs = 3500) => {
       if (toastTimer) clearTimeout(toastTimer);
@@ -577,6 +643,7 @@ export const useDriveStore = create<DriveStoreState>((set, get) => {
         await activeTransport.disconnect();
         activeTransport = null;
       }
+      clearAllThumbnails();
       await clearAllCache();
       setSavedSessionFlag(null);
       set({
@@ -590,6 +657,11 @@ export const useDriveStore = create<DriveStoreState>((set, get) => {
         currentFolderId: 'root',
         activeSection: 'files',
         searchQuery: '',
+        selectedIds: [],
+        detailsItemId: null,
+        commandPaletteOpen: false,
+        mediaFilter: 'all',
+        isSyncing: false,
         vaultKey: null,
         vaultMetaMap: {},
         transfers: [],
@@ -618,7 +690,21 @@ export const useDriveStore = create<DriveStoreState>((set, get) => {
       await hydrateVaultMetadata(masterKey, get().index.items);
     },
 
-    lockVault: () => set({ vaultKey: null, vaultMetaMap: {} }),
+    lockVault: () => {
+      clearVaultThumbnails();
+      set((s) => {
+        const vaultIdSet = new Set(s.index.items.filter((i) => i.isVault).map((i) => i.id));
+        return {
+          vaultKey: null,
+          vaultMetaMap: {},
+          selectedIds: s.selectedIds.filter((id) => !vaultIdSet.has(id)),
+          detailsItemId:
+            s.detailsItemId && vaultIdSet.has(s.detailsItemId) ? null : s.detailsItemId,
+          previewItemId:
+            s.previewItemId && vaultIdSet.has(s.previewItemId) ? null : s.previewItemId,
+        };
+      });
+    },
 
     createFolder: async (name) => {
       assertOnline();
@@ -728,25 +814,186 @@ export const useDriveStore = create<DriveStoreState>((set, get) => {
     trashItem: async (itemId) => {
       assertOnline();
       const nextIndex = trashItemInIndex(get().index, itemId);
-      set({ index: nextIndex });
+      set((s) => ({
+        index: nextIndex,
+        selectedIds: s.selectedIds.filter((x) => x !== itemId),
+      }));
       scheduleRemoteSync(nextIndex);
     },
 
     restoreItem: async (itemId) => {
       assertOnline();
       const nextIndex = restoreItemInIndex(get().index, itemId);
-      set({ index: nextIndex });
+      set((s) => ({
+        index: nextIndex,
+        selectedIds: s.selectedIds.filter((x) => x !== itemId),
+      }));
       scheduleRemoteSync(nextIndex);
     },
 
     permanentlyDeleteItem: async (itemId) => {
       assertOnline();
-      const { index: nextIndex, removedMessageIds } = permDeleteInIndex(get().index, itemId);
-      if (activeTransport && removedMessageIds.length > 0) {
-        await activeTransport.deleteMessages(removedMessageIds);
+      const preview = permDeleteInIndex(get().index, itemId);
+      if (activeTransport && preview.removedMessageIds.length > 0) {
+        await activeTransport.deleteMessages(preview.removedMessageIds);
+      }
+      let committedIndex = get().index;
+      set((s) => {
+        const { index: nextIndex } = permDeleteInIndex(s.index, itemId);
+        committedIndex = nextIndex;
+        const remainingIds = new Set(nextIndex.items.map((i) => i.id));
+        return {
+          index: nextIndex,
+          selectedIds: s.selectedIds.filter((x) => remainingIds.has(x)),
+          detailsItemId:
+            s.detailsItemId && !remainingIds.has(s.detailsItemId) ? null : s.detailsItemId,
+          previewItemId:
+            s.previewItemId && !remainingIds.has(s.previewItemId) ? null : s.previewItemId,
+        };
+      });
+      scheduleRemoteSync(committedIndex, true);
+    },
+
+    batchStar: async (ids, starred) => {
+      assertOnline();
+      if (ids.length === 0) return;
+      const now = Date.now();
+      let nextIndex = get().index;
+      for (const id of ids) {
+        const target = nextIndex.items.find((i) => i.id === id);
+        if (!target) continue;
+        nextIndex = upsertItem(nextIndex, { ...target, starred, updatedAt: now }, now);
       }
       set({ index: nextIndex });
-      scheduleRemoteSync(nextIndex, true);
+      scheduleRemoteSync(nextIndex);
+    },
+
+    batchMove: async (ids, newParentId) => {
+      assertOnline();
+      if (ids.length === 0) return;
+      let nextIndex = get().index;
+      for (const id of ids) {
+        try {
+          nextIndex = moveItemInIndex(nextIndex, id, newParentId);
+        } catch {
+          // Skip invalid circular or cross-Vault-boundary items without corrupting valid moves
+        }
+      }
+      set({ index: nextIndex, selectedIds: [] });
+      scheduleRemoteSync(nextIndex);
+    },
+
+    batchTrash: async (ids) => {
+      assertOnline();
+      if (ids.length === 0) return;
+      let nextIndex = get().index;
+      const idSet = new Set(ids);
+      for (const id of ids) {
+        nextIndex = trashItemInIndex(nextIndex, id);
+      }
+      set((s) => ({
+        index: nextIndex,
+        selectedIds: [],
+        detailsItemId: s.detailsItemId && idSet.has(s.detailsItemId) ? null : s.detailsItemId,
+        previewItemId: s.previewItemId && idSet.has(s.previewItemId) ? null : s.previewItemId,
+      }));
+      scheduleRemoteSync(nextIndex);
+    },
+
+    batchRestore: async (ids) => {
+      assertOnline();
+      if (ids.length === 0) return;
+      let nextIndex = get().index;
+      for (const id of ids) {
+        nextIndex = restoreItemInIndex(nextIndex, id);
+      }
+      set({ index: nextIndex, selectedIds: [] });
+      scheduleRemoteSync(nextIndex);
+    },
+
+    batchPermanentDelete: async (ids) => {
+      assertOnline();
+      if (ids.length === 0) return;
+      let probeIndex = get().index;
+      const allMessageIds: number[] = [];
+      for (const id of ids) {
+        const res = permDeleteInIndex(probeIndex, id);
+        probeIndex = res.index;
+        allMessageIds.push(...res.removedMessageIds);
+      }
+      if (activeTransport && allMessageIds.length > 0) {
+        await activeTransport.deleteMessages(allMessageIds);
+      }
+      let committedIndex = get().index;
+      set((s) => {
+        let nextIndex = s.index;
+        for (const id of ids) {
+          nextIndex = permDeleteInIndex(nextIndex, id).index;
+        }
+        committedIndex = nextIndex;
+        const remainingIds = new Set(nextIndex.items.map((i) => i.id));
+        return {
+          index: nextIndex,
+          selectedIds: [],
+          detailsItemId:
+            s.detailsItemId && !remainingIds.has(s.detailsItemId) ? null : s.detailsItemId,
+          previewItemId:
+            s.previewItemId && !remainingIds.has(s.previewItemId) ? null : s.previewItemId,
+        };
+      });
+      scheduleRemoteSync(committedIndex, true);
+    },
+
+    emptyTrash: async () => {
+      assertOnline();
+      const { index, vaultKey } = get();
+      const vaultUnlocked = Boolean(vaultKey);
+      const allTrashed = index.items.filter((i) => i.trashedAt !== null);
+      const deletableIds = allTrashed
+        .filter((i) => !i.isVault || vaultUnlocked)
+        .map((i) => i.id);
+      const skippedLockedVaultCount = allTrashed.length - deletableIds.length;
+
+      if (deletableIds.length === 0) {
+        return { deletedCount: 0, skippedLockedVaultCount };
+      }
+
+      let probeIndex = index;
+      const allMessageIds: number[] = [];
+      for (const id of deletableIds) {
+        if (!probeIndex.items.some((i) => i.id === id)) continue;
+        const res = permDeleteInIndex(probeIndex, id);
+        probeIndex = res.index;
+        allMessageIds.push(...res.removedMessageIds);
+      }
+
+      if (activeTransport && allMessageIds.length > 0) {
+        await activeTransport.deleteMessages(allMessageIds);
+      }
+
+      let committedIndex = get().index;
+      let actualDeletedCount = 0;
+      set((s) => {
+        let nextIndex = s.index;
+        const beforeCount = nextIndex.items.length;
+        for (const id of deletableIds) {
+          if (!nextIndex.items.some((i) => i.id === id)) continue;
+          nextIndex = permDeleteInIndex(nextIndex, id).index;
+        }
+        actualDeletedCount = beforeCount - nextIndex.items.length;
+        committedIndex = nextIndex;
+        const remainingIds = new Set(nextIndex.items.map((i) => i.id));
+        return {
+          index: nextIndex,
+          selectedIds: [],
+          detailsItemId:
+            s.detailsItemId && !remainingIds.has(s.detailsItemId) ? null : s.detailsItemId,
+          previewItemId:
+            s.previewItemId && !remainingIds.has(s.previewItemId) ? null : s.previewItemId,
+        };
+      });
+      scheduleRemoteSync(committedIndex, true);
+      return { deletedCount: actualDeletedCount, skippedLockedVaultCount };
     },
 
     uploadFiles: async (files) => {

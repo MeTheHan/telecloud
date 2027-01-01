@@ -1,12 +1,18 @@
 import { useEffect } from 'react';
 import { AnimatePresence, MotionConfig, motion } from 'framer-motion';
 import { useDriveStore } from './store/useDriveStore';
+import { t } from './lib/i18n';
 import { AuthScreen } from './components/AuthScreen';
 import { DriveLayout } from './components/DriveLayout';
 import { TG_EASE, TG_SPRING } from './lib/motion';
 
 export default function App() {
-  const { authStep, isRestoringSession, theme, setOnline, restoreSession } = useDriveStore();
+  const { authStep, isRestoringSession, theme, locale, setOnline, restoreSession } =
+    useDriveStore();
+
+  useEffect(() => {
+    document.title = t('app.pageTitle', locale);
+  }, [locale]);
 
   useEffect(() => {
     const root = document.documentElement;

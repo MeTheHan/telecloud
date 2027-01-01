@@ -1,8 +1,9 @@
 import { useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { LogOut, Moon, RefreshCw, Sun, X } from 'lucide-react';
+import { CheckCircle2, Eye, EyeOff, LogOut, Moon, RefreshCw, Sun, X } from 'lucide-react';
 import {
   getConfiguredApiCredentials,
+  getCustomApiCredentialsOnly,
   saveCustomApiCredentials,
   useDriveStore,
 } from '../store/useDriveStore';
@@ -26,9 +27,11 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
     showToast,
   } = useDriveStore();
 
-  const existing = getConfiguredApiCredentials();
-  const [apiId, setApiId] = useState(existing ? String(existing.apiId) : '');
-  const [apiHash, setApiHash] = useState(existing ? existing.apiHash : '');
+  const customOnly = getCustomApiCredentialsOnly();
+  const hasBuiltIn = Boolean(getConfiguredApiCredentials()) && !customOnly;
+  const [apiId, setApiId] = useState(customOnly ? String(customOnly.apiId) : '');
+  const [apiHash, setApiHash] = useState(customOnly ? customOnly.apiHash : '');
+  const [showHash, setShowHash] = useState(false);
 
   const handleRebuild = async () => {
     try {
@@ -44,6 +47,12 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
       saveCustomApiCredentials(parsedId, apiHash.trim());
     }
     onClose();
+  };
+
+  const handleResetCreds = () => {
+    saveCustomApiCredentials(0, '');
+    setApiId('');
+    setApiHash('');
   };
 
   return (
@@ -78,7 +87,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
                 type="button"
                 whileTap={{ scale: 0.88 }}
                 onClick={onClose}
-                className="p-1.5 rounded-xl hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer"
+                className="p-2 min-w-[44px] min-h-[44px] sm:min-w-[38px] sm:min-h-[38px] flex items-center justify-center rounded-xl hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer"
                 aria-label="Close"
               >
                 <X className="w-5 h-5" />
@@ -162,18 +171,39 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
                   whileTap={{ scale: 0.96 }}
                   disabled={isSyncing}
                   onClick={handleRebuild}
-                  className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-slate-900 dark:bg-slate-700 text-white text-xs font-semibold hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                  className="flex items-center gap-2 px-3.5 py-2.5 min-h-[40px] rounded-xl bg-slate-900 dark:bg-slate-700 text-white text-xs font-semibold hover:opacity-90 disabled:opacity-50 cursor-pointer"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
                   {t('settings.rebuildButton', locale)}
                 </motion.button>
               </div>
 
-              {/* Advanced API Override */}
+              {/* Advanced API Override (never exposes built-in env credentials) */}
               <div className="space-y-2.5 pt-2 border-t border-slate-200/80 dark:border-white/10">
                 <div className="font-semibold text-xs text-slate-700 dark:text-slate-300">
                   {t('settings.advancedTitle', locale)}
                 </div>
+
+                {hasBuiltIn && (
+                  <div className="flex items-center gap-2 rounded-xl bg-emerald-500/12 border border-emerald-500/25 px-3 py-2 text-xs text-emerald-700 dark:text-emerald-300">
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    <span>{t('settings.builtInActive', locale)}</span>
+                  </div>
+                )}
+
+                {customOnly && (
+                  <div className="flex items-center justify-between gap-2 rounded-xl bg-sky-500/12 border border-sky-500/25 px-3 py-2 text-xs text-sky-700 dark:text-sky-300">
+                    <span>{t('settings.customActive', locale)}</span>
+                    <button
+                      type="button"
+                      onClick={handleResetCreds}
+                      className="font-semibold underline hover:opacity-80 cursor-pointer"
+                    >
+                      {t('settings.resetCustomCreds', locale)}
+                    </button>
+                  </div>
+                )}
+
                 <p className="text-xs text-slate-500">{t('settings.advancedDesc', locale)}</p>
                 <div className="grid grid-cols-2 gap-2">
                   <input
@@ -183,19 +213,29 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
                     placeholder={t('settings.advancedApiId', locale)}
                     className="rounded-xl bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-white/10 px-3 py-2 text-xs"
                   />
-                  <input
-                    type="text"
-                    value={apiHash}
-                    onChange={(e) => setApiHash(e.target.value)}
-                    placeholder={t('settings.advancedApiHash', locale)}
-                    className="rounded-xl bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-white/10 px-3 py-2 text-xs"
-                  />
+                  <div className="relative">
+                    <input
+                      type={showHash ? 'text' : 'password'}
+                      value={apiHash}
+                      onChange={(e) => setApiHash(e.target.value)}
+                      placeholder={t('settings.advancedApiHash', locale)}
+                      className="w-full rounded-xl bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-white/10 pl-3 pr-8 py-2 text-xs"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowHash((s) => !s)}
+                      aria-label={showHash ? 'Hide API Hash' : 'Show API Hash'}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                    >
+                      {showHash ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                    </button>
+                  </div>
                 </div>
                 <motion.button
                   type="button"
                   whileTap={{ scale: 0.96 }}
                   onClick={handleSaveCreds}
-                  className="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold cursor-pointer"
+                  className="px-4 py-2 min-h-[38px] rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold cursor-pointer"
                 >
                   {t('drive.save', locale)}
                 </motion.button>
@@ -209,7 +249,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
                   onClose();
                   await logout();
                 }}
-                className="w-full flex items-center justify-center gap-2 py-3 rounded-2xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-500 font-semibold text-sm transition cursor-pointer"
+                className="w-full flex items-center justify-center gap-2 py-3 min-h-[46px] rounded-2xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-500 font-semibold text-sm transition cursor-pointer"
               >
                 <LogOut className="w-4 h-4" />
                 {t('settings.logout', locale)}
