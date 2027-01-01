@@ -3,6 +3,7 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { ExecCommandFn } from './mountManager';
+import type { WatchFolderConfig } from './watchSync';
 
 const RUN_REG_KEY = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run';
 const RUN_VALUE_NAME = 'TeleCloud';
@@ -10,11 +11,13 @@ const RUN_VALUE_NAME = 'TeleCloud';
 export interface DesktopPrefs {
   autoMount: boolean;
   preferredDriveLetter: string;
+  watchFolders?: WatchFolderConfig[];
 }
 
 const DEFAULT_PREFS: DesktopPrefs = {
   autoMount: false,
   preferredDriveLetter: 'T',
+  watchFolders: [],
 };
 
 function defaultExec(
@@ -50,12 +53,22 @@ export async function loadDesktopPrefs(prefsFile: string): Promise<DesktopPrefs>
       /^[A-Z]$/i.test(parsed.preferredDriveLetter.trim())
         ? parsed.preferredDriveLetter.trim().toUpperCase()
         : DEFAULT_PREFS.preferredDriveLetter;
+    const watchFolders = Array.isArray(parsed.watchFolders)
+      ? parsed.watchFolders.filter(
+          (w): w is WatchFolderConfig =>
+            Boolean(w) &&
+            typeof w.id === 'string' &&
+            typeof w.localPath === 'string' &&
+            typeof w.remoteFolderName === 'string',
+        )
+      : [];
     return {
       autoMount: Boolean(parsed.autoMount),
       preferredDriveLetter: letter,
+      watchFolders,
     };
   } catch {
-    return { ...DEFAULT_PREFS };
+    return { ...DEFAULT_PREFS, watchFolders: [] };
   }
 }
 
@@ -65,6 +78,7 @@ export async function saveDesktopPrefs(prefsFile: string, prefs: DesktopPrefs): 
     preferredDriveLetter: /^[A-Z]$/i.test(prefs.preferredDriveLetter.trim())
       ? prefs.preferredDriveLetter.trim().toUpperCase()
       : 'T',
+    watchFolders: Array.isArray(prefs.watchFolders) ? prefs.watchFolders : [],
   };
   await fs.mkdir(path.dirname(prefsFile), { recursive: true });
   const tmpFile = `${prefsFile}.tmp`;

@@ -18,6 +18,16 @@ export interface DesktopCacheStats {
   dirtyCount: number;
 }
 
+export interface DesktopWatchFolderStatus {
+  id: string;
+  localPath: string;
+  remoteFolderName: string;
+  enabled: boolean;
+  syncedCount: number;
+  lastSyncedAt: number | null;
+  lastError: string | null;
+}
+
 export interface DesktopDaemonStatus {
   authenticated: boolean;
   hasApiCredentials?: boolean;
@@ -31,6 +41,7 @@ export interface DesktopDaemonStatus {
   autostart?: boolean;
   autoMount?: boolean;
   preferredDriveLetter?: string;
+  watchFolders?: DesktopWatchFolderStatus[];
   token?: string;
   mount: DesktopMountStatus;
   cache: DesktopCacheStats;
@@ -202,4 +213,17 @@ export async function waitForDesktopDaemon(timeoutMs = 4000): Promise<DesktopDae
     await new Promise((r) => setTimeout(r, 250));
   }
   return await fetchDaemonStatus();
+}
+
+export async function manageWatchFolder(payload: {
+  action: 'add' | 'remove' | 'toggle';
+  id?: string;
+  localPath?: string;
+  remoteFolderName?: string;
+  enabled?: boolean;
+}): Promise<{ watchFolders: DesktopWatchFolderStatus[] }> {
+  return daemonFetch('/_telecloud/watch', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
 }

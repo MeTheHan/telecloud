@@ -20,6 +20,11 @@ import {
   setWindowsAutostartEnabled,
   type DesktopPrefs,
 } from './autostart';
+import {
+  WatchSyncManager,
+  type WatchFolderConfig,
+  type WatchFolderRuntimeStatus,
+} from './watchSync';
 
 export const DEFAULT_DAEMON_PORT = 47821;
 const DEFAULT_SYNC_INTERVAL_MS = 15_000;
@@ -53,6 +58,7 @@ export interface DaemonStatusPayload {
   autostart: boolean;
   autoMount: boolean;
   preferredDriveLetter: string;
+  watchFolders: WatchFolderRuntimeStatus[];
   token: string;
   mount: MountStatus;
   cache: CacheStats;
@@ -120,8 +126,9 @@ export class TeleCloudDaemon {
   private readonly sessionFile: string;
   private readonly prefsFile: string;
   private readonly appExePath: string;
+  private readonly watchSync: WatchSyncManager;
   private readonly token: string;
-  private prefs: DesktopPrefs = { autoMount: false, preferredDriveLetter: 'T' };
+  private prefs: DesktopPrefs = { autoMount: false, preferredDriveLetter: 'T', watchFolders: [] };
   private transport: TelegramTransport | null;
   private pendingAuthTransport: TelegramTransport | null = null;
   private pendingQrState: {
@@ -157,6 +164,19 @@ export class TeleCloudDaemon {
     this.transport = opts.transport ?? null;
     this.index = createEmptyIndex(opts.deviceId ?? `desktop-${os.hostname()}`);
     this.token = globalThis.crypto.randomUUID();
+    const watchStateFile = path.join(path.dirname(this.prefsFile), 'watch-state.json');
+    this.watchSync = new WatchSyncManager({
+      stateFile: watchStateFile,
+      getTransport: () => this.transport,
+      getIndex: () => this.index,
+      setIndex: (next) => {
+        this.index = next;
+      },
+      isOnline: () => this.online && this.authenticated,
+      onMutated: async () => {
+        await this.pullMergePush();
+      },
+    });
   }
 
   private createLiveTransport(): TelegramTransport {
@@ -217,6 +237,9 @@ export class TeleCloudDaemon {
     this.lastSyncedAt = Date.now();
     this.rebuildDavServer();
     await this.davServer?.recoverDirtyEntries();
+    if (this.prefs.watchFolders?.length) {
+      await this.watchSync.setFolders(this.prefs.watchFolders);
+    }
   }
 
   private rebuildDavServer(): void {
@@ -322,6 +345,7 @@ export class TeleCloudDaemon {
     });
 
     this.prefs = await loadDesktopPrefs(this.prefsFile);
+    await this.watchSync.setFolders(this.prefs.watchFolders ?? []);
     const activePlatform = this.opts.platform ?? process.platform;
     if (this.prefs.autoMount && this.authenticated && activePlatform === 'win32') {
       await this.mountManager.mount(this.prefs.preferredDriveLetter).catch(() => {});
@@ -338,6 +362,7 @@ export class TeleCloudDaemon {
   async stop(): Promise<void> {
     if (this.stopped) return;
     this.stopped = true;
+    this.watchSync.stopAll();
     if (this.syncTimer) {
       clearInterval(this.syncTimer);
       this.syncTimer = null;
@@ -596,6 +621,7 @@ export class TeleCloudDaemon {
           autostart,
           autoMount: this.prefs.autoMount,
           preferredDriveLetter: this.prefs.preferredDriveLetter,
+          watchFolders: this.watchSync.getStatuses(),
           token: this.token,
           mount,
           cache: this.cache.getStats(),
@@ -640,6 +666,7 @@ export class TeleCloudDaemon {
             /^[A-Z]$/i.test(body.preferredDriveLetter.trim())
               ? body.preferredDriveLetter.trim().toUpperCase()
               : this.prefs.preferredDriveLetter,
+          watchFolders: this.prefs.watchFolders ?? [],
         };
         this.prefs = nextPrefs;
         await saveDesktopPrefs(this.prefsFile, nextPrefs);
@@ -648,6 +675,67 @@ export class TeleCloudDaemon {
           autoMount: nextPrefs.autoMount,
           preferredDriveLetter: nextPrefs.preferredDriveLetter,
         });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/_telecloud/watch') {
+        const body = await readJsonBody<{
+          action?: 'add' | 'remove' | 'toggle';
+          id?: string;
+          localPath?: string;
+          remoteFolderName?: string;
+          enabled?: boolean;
+        }>(req);
+        const current: WatchFolderConfig[] = [...(this.prefs.watchFolders ?? [])];
+
+        if (body.action === 'add') {
+          const rawPath = String(body.localPath ?? '').trim();
+          if (!rawPath) {
+            sendJson(res, 400, { error: 'Local folder path required' });
+            return;
+          }
+          const resolved = path.resolve(rawPath);
+          let stat: fsSync.Stats;
+          try {
+            stat = await fs.stat(resolved);
+          } catch {
+            sendJson(res, 400, { error: `Folder not found: ${resolved}` });
+            return;
+          }
+          if (!stat.isDirectory()) {
+            sendJson(res, 400, { error: 'Path must be a directory' });
+            return;
+          }
+          const remoteName =
+            String(body.remoteFolderName ?? '').trim() || path.basename(resolved) || 'Backup';
+          const already = current.find(
+            (w) => w.localPath.toLowerCase() === resolved.toLowerCase(),
+          );
+          if (!already) {
+            current.push({
+              id: globalThis.crypto.randomUUID(),
+              localPath: resolved,
+              remoteFolderName: remoteName,
+              enabled: true,
+            });
+          }
+        } else if (body.action === 'remove' && body.id) {
+          const idx = current.findIndex((w) => w.id === body.id);
+          if (idx !== -1) current.splice(idx, 1);
+        } else if (body.action === 'toggle' && body.id) {
+          const target = current.find((w) => w.id === body.id);
+          if (target) {
+            target.enabled = typeof body.enabled === 'boolean' ? body.enabled : !target.enabled;
+          }
+        } else {
+          sendJson(res, 400, { error: 'Invalid watch action' });
+          return;
+        }
+
+        this.prefs = { ...this.prefs, watchFolders: current };
+        await saveDesktopPrefs(this.prefsFile, this.prefs);
+        await this.watchSync.setFolders(current);
+        sendJson(res, 200, { watchFolders: this.watchSync.getStatuses() });
         return;
       }
 
@@ -891,6 +979,7 @@ export class TeleCloudDaemon {
       }
 
       if (method === 'POST' && pathname === '/_telecloud/auth/logout') {
+        this.watchSync.stopAll();
         await this.davServer?.flushPendingWrites().catch(() => {});
         await this.mountManager?.unmount().catch(() => {});
         if (this.transport) {

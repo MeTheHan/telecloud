@@ -4,11 +4,13 @@ import {
   AlertTriangle,
   CheckCircle2,
   Copy,
+  FolderSync,
   HardDrive,
   Info,
   Link2,
   Lock,
   LogOut,
+  Plus,
   RefreshCw,
   Smartphone,
   Trash2,
@@ -19,6 +21,7 @@ import {
   fetchDaemonStatus,
   isTauriDesktop,
   logoutDaemonTelegram,
+  manageWatchFolder,
   mountVirtualDrive,
   setDaemonCacheLimit,
   startDaemonPhoneAuth,
@@ -58,6 +61,8 @@ export function VirtualDrivePanel() {
   const [phoneInput, setPhoneInput] = useState('');
   const [codeInput, setCodeInput] = useState('');
   const [pwdInput, setPwdInput] = useState('');
+  const [watchPathInput, setWatchPathInput] = useState('');
+  const [watchRemoteInput, setWatchRemoteInput] = useState('');
 
   const refresh = useCallback(async () => {
     const next = await fetchDaemonStatus();
@@ -244,6 +249,50 @@ export function VirtualDrivePanel() {
     try {
       await logoutDaemonTelegram();
       await refresh();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAddWatchFolder = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!watchPathInput.trim()) return;
+    setBusy(true);
+    try {
+      const res = await manageWatchFolder({
+        action: 'add',
+        localPath: watchPathInput.trim(),
+        remoteFolderName: watchRemoteInput.trim() || undefined,
+      });
+      setStatus((prev) => (prev ? { ...prev, watchFolders: res.watchFolders } : prev));
+      setWatchPathInput('');
+      setWatchRemoteInput('');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleToggleWatchFolder = async (id: string, enabled: boolean) => {
+    setBusy(true);
+    try {
+      const res = await manageWatchFolder({ action: 'toggle', id, enabled });
+      setStatus((prev) => (prev ? { ...prev, watchFolders: res.watchFolders } : prev));
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRemoveWatchFolder = async (id: string) => {
+    setBusy(true);
+    try {
+      const res = await manageWatchFolder({ action: 'remove', id });
+      setStatus((prev) => (prev ? { ...prev, watchFolders: res.watchFolders } : prev));
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err));
     } finally {
@@ -590,6 +639,111 @@ export function VirtualDrivePanel() {
             </label>
           </div>
         )}
+
+        {/* Auto-Sync Watch Folders Card */}
+        <div className="rounded-[28px] bg-white dark:bg-slate-900/85 border border-slate-200/80 dark:border-white/10 p-6 shadow-xl space-y-4">
+          <div className="flex items-start gap-3">
+            <div className="w-9 h-9 rounded-xl bg-emerald-500/15 text-emerald-500 flex items-center justify-center shrink-0">
+              <FolderSync className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="font-bold text-sm text-slate-900 dark:text-white">
+                {t('watch.title', locale)}
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">
+                {t('watch.desc', locale)}
+              </p>
+            </div>
+          </div>
+
+          <form onSubmit={handleAddWatchFolder} className="grid grid-cols-1 sm:grid-cols-[1fr_180px_auto] gap-2">
+            <input
+              type="text"
+              value={watchPathInput}
+              onChange={(e) => setWatchPathInput(e.target.value)}
+              placeholder={t('watch.pathPlaceholder', locale)}
+              className="rounded-xl bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-white/10 px-3 py-2 text-xs font-mono outline-none focus:border-sky-500"
+            />
+            <input
+              type="text"
+              value={watchRemoteInput}
+              onChange={(e) => setWatchRemoteInput(e.target.value)}
+              placeholder={t('watch.remotePlaceholder', locale)}
+              className="rounded-xl bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-white/10 px-3 py-2 text-xs outline-none focus:border-sky-500"
+            />
+            <motion.button
+              type="submit"
+              disabled={busy || !watchPathInput.trim()}
+              whileTap={{ scale: 0.96 }}
+              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-gradient-to-r from-sky-500 to-indigo-500 hover:from-sky-400 hover:to-indigo-400 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>{t('watch.addButton', locale)}</span>
+            </motion.button>
+          </form>
+
+          {status.watchFolders && status.watchFolders.length > 0 ? (
+            <div className="space-y-2">
+              {status.watchFolders.map((wf) => (
+                <div
+                  key={wf.id}
+                  className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-2xl bg-slate-100/80 dark:bg-white/[0.04] border border-slate-200/70 dark:border-white/10"
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                      Yedekler/{wf.remoteFolderName}
+                    </div>
+                    <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                      {wf.localPath}
+                    </div>
+                    <div className="text-[10.5px] mt-0.5 flex items-center gap-2">
+                      <span
+                        className={
+                          wf.enabled
+                            ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
+                            : 'text-slate-400'
+                        }
+                      >
+                        {wf.enabled ? t('watch.active', locale) : t('watch.paused', locale)}
+                      </span>
+                      <span className="text-slate-400">· {wf.syncedCount}</span>
+                      {wf.lastError && <span className="text-rose-400 truncate">{wf.lastError}</span>}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={wf.enabled}
+                      disabled={busy}
+                      onClick={() => void handleToggleWatchFolder(wf.id, !wf.enabled)}
+                      className={`relative w-10 h-5 rounded-full transition-colors cursor-pointer ${
+                        wf.enabled ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-slate-700'
+                      }`}
+                    >
+                      <span
+                        className={`block w-4 h-4 rounded-full bg-white shadow-sm transform transition-transform ${
+                          wf.enabled ? 'translate-x-5' : 'translate-x-0.5'
+                        }`}
+                      />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleRemoveWatchFolder(wf.id)}
+                      aria-label="Remove watch folder"
+                      className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-500/15 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="text-xs text-slate-500 dark:text-slate-400">{t('watch.empty', locale)}</p>
+          )}
+        </div>
 
         {/* Transparent Unlimited Storage & Privacy Explainer */}
         <div className="rounded-[24px] bg-white dark:bg-slate-900/75 border border-slate-200/80 dark:border-white/10 p-5 space-y-2.5 shadow-lg">
