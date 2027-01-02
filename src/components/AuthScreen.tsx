@@ -183,14 +183,25 @@ export function AuthScreen() {
               </span>
             </div>
           </div>
-          <motion.button
-            type="button"
-            whileTap={{ scale: 0.93 }}
-            onClick={() => setLocale(locale === 'tr' ? 'en' : 'tr')}
-            className="text-xs font-semibold px-3 py-1.5 min-w-[44px] min-h-[44px] sm:min-h-[36px] rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-slate-100 backdrop-blur transition cursor-pointer"
-          >
-            {locale === 'tr' ? 'EN' : 'TR'}
-          </motion.button>
+          <div className="flex items-center gap-1 p-1 rounded-xl bg-white/10 border border-white/10 backdrop-blur">
+            {(['tr', 'en', 'ja'] as const).map((lang) => {
+              const active = locale === lang;
+              return (
+                <button
+                  key={lang}
+                  type="button"
+                  onClick={() => setLocale(lang)}
+                  className={`text-[11px] font-semibold px-2.5 py-1.5 min-h-[34px] rounded-lg transition cursor-pointer ${
+                    active
+                      ? 'bg-sky-500 text-white shadow-sm'
+                      : 'text-slate-300 hover:text-white hover:bg-white/10'
+                  }`}
+                >
+                  {lang === 'tr' ? 'TR' : lang === 'ja' ? '日本語' : 'EN'}
+                </button>
+              );
+            })}
+          </div>
         </div>
 
         {/* Main Glass Card with subtle top specular highlight */}

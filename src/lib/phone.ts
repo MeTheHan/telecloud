@@ -8,6 +8,7 @@ export interface CountryCodeOption {
 export const COUNTRY_CODES: CountryCodeOption[] = [
   { code: 'TR', dialCode: '+90', label: 'TR +90', name: 'Türkiye / Turkey' },
   { code: 'US', dialCode: '+1', label: 'US +1', name: 'ABD / United States' },
+  { code: 'JP', dialCode: '+81', label: 'JP +81', name: 'Japonya / Japan / 日本' },
   { code: 'GB', dialCode: '+44', label: 'GB +44', name: 'Birleşik Krallık / United Kingdom' },
   { code: 'DE', dialCode: '+49', label: 'DE +49', name: 'Almanya / Germany' },
   { code: 'AZ', dialCode: '+994', label: 'AZ +994', name: 'Azerbaycan / Azerbaijan' },

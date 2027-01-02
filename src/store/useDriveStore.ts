@@ -263,12 +263,15 @@ export interface DriveStoreState {
 function getInitialLocale(): Locale {
   try {
     const saved = localStorage.getItem(LOCALE_KEY);
-    if (saved === 'tr' || saved === 'en') return saved;
+    if (saved === 'tr' || saved === 'en' || saved === 'ja') return saved;
   } catch {
     // ignore
   }
   if (typeof navigator !== 'undefined' && typeof navigator.language === 'string') {
-    return navigator.language.toLowerCase().startsWith('tr') ? 'tr' : 'en';
+    const lang = navigator.language.toLowerCase();
+    if (lang.startsWith('tr')) return 'tr';
+    if (lang.startsWith('ja')) return 'ja';
+    return 'en';
   }
   return DEFAULT_LOCALE;
 }

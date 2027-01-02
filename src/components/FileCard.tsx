@@ -29,10 +29,11 @@ export function formatBytes(bytes: number): string {
 export function formatRelativeDate(ts: number, locale: Locale): string {
   const diff = Date.now() - ts;
   const oneDay = 24 * 60 * 60 * 1000;
+  const bcp47 = locale === 'tr' ? 'tr-TR' : locale === 'ja' ? 'ja-JP' : 'en-US';
   if (diff < oneDay) return t('recent.today', locale);
   if (diff < 7 * oneDay) {
     try {
-      return new Intl.DateTimeFormat(locale === 'tr' ? 'tr-TR' : 'en-US', {
+      return new Intl.DateTimeFormat(bcp47, {
         weekday: 'short',
       }).format(new Date(ts));
     } catch {
@@ -40,7 +41,7 @@ export function formatRelativeDate(ts: number, locale: Locale): string {
     }
   }
   try {
-    return new Intl.DateTimeFormat(locale === 'tr' ? 'tr-TR' : 'en-US', {
+    return new Intl.DateTimeFormat(bcp47, {
       day: 'numeric',
       month: 'short',
     }).format(new Date(ts));

@@ -100,9 +100,10 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
                 <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-2">
                   {t('settings.language', locale)}
                 </label>
-                <div className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-slate-100 dark:bg-slate-950/80 border border-slate-200/80 dark:border-white/10">
-                  {(['tr', 'en'] as const).map((lang) => {
+                <div className="grid grid-cols-3 gap-1.5 p-1 rounded-2xl bg-slate-100 dark:bg-slate-950/80 border border-slate-200/80 dark:border-white/10">
+                  {(['tr', 'en', 'ja'] as const).map((lang) => {
                     const active = locale === lang;
+                    const label = lang === 'tr' ? 'Türkçe' : lang === 'ja' ? '日本語' : 'English';
                     return (
                       <button
                         key={lang}
@@ -119,7 +120,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
                             className="absolute inset-0 -z-10 rounded-xl bg-white dark:bg-slate-800 shadow-sm"
                           />
                         )}
-                        {lang === 'tr' ? 'Türkçe' : 'English'}
+                        {label}
                       </button>
                     );
                   })}

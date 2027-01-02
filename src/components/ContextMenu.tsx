@@ -207,7 +207,9 @@ export function ContextMenu({
                     }`}
                   >
                     <span className={`w-2 h-2 rounded-full ${tag.dot}`} />
-                    <span>{locale === 'tr' ? tag.labelTr : tag.labelEn}</span>
+                    <span>
+                      {locale === 'tr' ? tag.labelTr : locale === 'ja' ? tag.labelJa : tag.labelEn}
+                    </span>
                   </button>
                 );
               })}

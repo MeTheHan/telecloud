@@ -263,7 +263,7 @@ export function CommandPalette({
           label: t('palette.toggleLang', locale),
           icon: <Globe className="w-4 h-4 text-sky-400" />,
           run: () => {
-            setLocale(locale === 'tr' ? 'en' : 'tr');
+            setLocale(locale === 'tr' ? 'en' : locale === 'en' ? 'ja' : 'tr');
             setCommandPaletteOpen(false);
           },
         },

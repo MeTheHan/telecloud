@@ -40,7 +40,8 @@ function formatBytes(bytes: number): string {
 
 function formatDate(ts: number, locale: string): string {
   try {
-    return new Intl.DateTimeFormat(locale === 'tr' ? 'tr-TR' : 'en-US', {
+    const bcp47 = locale === 'tr' ? 'tr-TR' : locale === 'ja' ? 'ja-JP' : 'en-US';
+    return new Intl.DateTimeFormat(bcp47, {
       dateStyle: 'medium',
       timeStyle: 'short',
     }).format(new Date(ts));
@@ -234,7 +235,13 @@ export function FileDetailsDrawer({ onRename, onMove }: FileDetailsDrawerProps) 
                           }`}
                         >
                           <span className={`w-2 h-2 rounded-full ${tag.dot}`} />
-                          <span>{locale === 'tr' ? tag.labelTr : tag.labelEn}</span>
+                          <span>
+                            {locale === 'tr'
+                              ? tag.labelTr
+                              : locale === 'ja'
+                                ? tag.labelJa
+                                : tag.labelEn}
+                          </span>
                         </button>
                       );
                     })}

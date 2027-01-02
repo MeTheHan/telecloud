@@ -1,4 +1,4 @@
-export type Locale = 'tr' | 'en';
+export type Locale = 'tr' | 'en' | 'ja';
 export type ThemeMode = 'light' | 'dark';
 export type DriveSection = 'files' | 'recent' | 'media' | 'starred' | 'vault' | 'trash' | 'vdrive';
 export type SortField = 'name' | 'updatedAt' | 'size' | 'type';
