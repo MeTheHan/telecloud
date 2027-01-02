@@ -267,6 +267,9 @@ function getInitialLocale(): Locale {
   } catch {
     // ignore
   }
+  if (typeof navigator !== 'undefined' && typeof navigator.language === 'string') {
+    return navigator.language.toLowerCase().startsWith('tr') ? 'tr' : 'en';
+  }
   return DEFAULT_LOCALE;
 }
 

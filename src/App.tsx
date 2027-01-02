@@ -12,6 +12,7 @@ export default function App() {
 
   useEffect(() => {
     document.title = t('app.pageTitle', locale);
+    document.documentElement.lang = locale;
   }, [locale]);
 
   useEffect(() => {

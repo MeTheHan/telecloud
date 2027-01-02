@@ -584,8 +584,9 @@ export function FileBrowser({
                   <ChevronRight className="w-4 h-4 text-slate-400" />
                   <button
                     type="button"
+                    translate="no"
                     onClick={() => setCurrentFolderId(crumb.id)}
-                    className="px-2 py-1 rounded-lg hover:bg-slate-200/70 dark:hover:bg-white/10 transition-colors cursor-pointer max-w-[140px] truncate"
+                    className="notranslate px-2 py-1 rounded-lg hover:bg-slate-200/70 dark:hover:bg-white/10 transition-colors cursor-pointer max-w-[140px] truncate"
                   >
                     {crumb.name}
                   </button>
@@ -1042,7 +1043,10 @@ export function FileBrowser({
                       </div>
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5">
-                          <span className="font-medium text-sm text-slate-900 dark:text-slate-100 truncate">
+                          <span
+                            translate="no"
+                            className="notranslate font-medium text-sm text-slate-900 dark:text-slate-100 truncate"
+                          >
                             {name}
                           </span>
                           {item.starred && (

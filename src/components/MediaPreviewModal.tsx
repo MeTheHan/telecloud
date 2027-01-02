@@ -225,7 +225,9 @@ export function MediaPreviewModal({ onEditNote }: MediaPreviewModalProps = {}) {
           {/* Solid top chrome — zero sidebar bleed-through */}
           <div className="flex items-center justify-between px-4 py-3 bg-[#070d1d]/95 border-b border-white/10">
             <div className="min-w-0 pr-3">
-              <div className="font-semibold truncate text-sm text-white">{resolvedName}</div>
+              <div translate="no" className="notranslate font-semibold truncate text-sm text-white">
+                {resolvedName}
+              </div>
               <div className="text-xs text-slate-400 flex items-center gap-2">
                 <span>{mime}</span>
                 {siblingFileIds.length > 1 && currentIdx !== -1 && (
@@ -416,7 +418,10 @@ export function MediaPreviewModal({ onEditNote }: MediaPreviewModalProps = {}) {
                   className="w-full h-full max-w-4xl rounded-2xl bg-white shadow-2xl"
                 />
               ) : isText && textContent !== null ? (
-                <div className="w-full max-w-4xl max-h-full overflow-auto p-4 sm:p-5 rounded-2xl bg-[#0b1224] border border-white/10 text-xs sm:text-[13px] font-mono shadow-2xl">
+                <div
+                  translate="no"
+                  className="notranslate w-full max-w-4xl max-h-full overflow-auto p-4 sm:p-5 rounded-2xl bg-[#0b1224] border border-white/10 text-xs sm:text-[13px] font-mono shadow-2xl"
+                >
                   <div className="space-y-0.5">
                     {textContent.split(/\r?\n/).map((line, lineIdx) => (
                       <div key={lineIdx} className="flex gap-4 leading-relaxed">

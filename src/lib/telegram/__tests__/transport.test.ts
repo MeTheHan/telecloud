@@ -1,5 +1,6 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { FloodWaitError, parseTelegramError } from '../errors';
+import { GramJsTransport } from '../gramJsTransport';
 import { MockTelegramTransport } from '../mockTransport';
 import { createEmptyIndex } from '../../indexSync';
 
@@ -51,5 +52,37 @@ describe('Telegram transport layer', () => {
     await transport.deleteMessages([uploaded.messageId]);
     const msgsAfter = await transport.listChannelMessages();
     expect(msgsAfter.some((m) => m.messageId === uploaded.messageId)).toBe(false);
+  });
+
+  it('passes maxBufferSize > payload length to GramJS uploadFile so >20 MB Vault uploads never fail with buffer/filePath error', async () => {
+    const transport = new GramJsTransport({ apiId: 12345, apiHash: 'test-hash' });
+    const fakeInputFile = { className: 'InputFileBig', id: 99n, parts: 50, name: 'vault.part0.tcv1' };
+    const uploadFileMock = vi.fn().mockResolvedValue(fakeInputFile);
+    const sendFileMock = vi.fn().mockResolvedValue({ id: 777 });
+
+    // Inject stubbed GramJS client + channel entity
+    (transport as unknown as Record<string, unknown>).client = {
+      uploadFile: uploadFileMock,
+      sendFile: sendFileMock,
+    };
+    (transport as unknown as Record<string, unknown>).channelEntity = { id: 1 };
+
+    const bigVaultBytes = new Uint8Array(21 * 1024 * 1024); // 21 MB > GramJS 20 MB default cap
+    const res = await transport.uploadFile({
+      data: bigVaultBytes,
+      filename: 'vault.part0.tcv1',
+      caption: '{"tc":1,"id":"v1","vault":1,"part":0,"total":1}',
+    });
+
+    expect(res).toEqual({ messageId: 777, size: bigVaultBytes.byteLength });
+    expect(uploadFileMock).toHaveBeenCalledTimes(1);
+    const uploadCallArg = uploadFileMock.mock.calls[0][0];
+    expect(uploadCallArg.maxBufferSize).toBeGreaterThan(bigVaultBytes.byteLength);
+    expect(uploadCallArg.file.size).toBe(bigVaultBytes.byteLength);
+    expect(uploadCallArg.file.buffer).toBeDefined();
+
+    expect(sendFileMock).toHaveBeenCalledTimes(1);
+    expect(sendFileMock.mock.calls[0][1].file).toBe(fakeInputFile);
+    expect(sendFileMock.mock.calls[0][1].forceDocument).toBe(true);
   });
 });

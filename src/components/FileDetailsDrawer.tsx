@@ -186,7 +186,10 @@ export function FileDetailsDrawer({ onRename, onMove }: FileDetailsDrawerProps) 
               <DetailsPreviewHero item={item} mime={mime} />
 
               <div>
-                <h3 className="font-bold text-base text-slate-900 dark:text-white break-all">
+                <h3
+                  translate="no"
+                  className="notranslate font-bold text-base text-slate-900 dark:text-white break-all"
+                >
                   {resolvedName}
                 </h3>
                 <div className="mt-2 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-sky-500/10 text-sky-600 dark:text-sky-300 border border-sky-500/20">

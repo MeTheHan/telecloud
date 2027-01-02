@@ -279,7 +279,10 @@ export function ContextMenu({
                 <div className="w-10 h-1 rounded-full bg-slate-300 dark:bg-slate-700" />
               </div>
               <div className="px-5 py-2.5 border-b border-slate-200/70 dark:border-white/10">
-                <div className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                <div
+                  translate="no"
+                  className="notranslate text-sm font-bold text-slate-900 dark:text-white truncate"
+                >
                   {displayName}
                 </div>
                 <div className="text-xs text-slate-500 dark:text-slate-400">
@@ -300,7 +303,10 @@ export function ContextMenu({
               className="fixed z-50 rounded-2xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-2xl border border-slate-200/80 dark:border-white/12 shadow-2xl shadow-black/25 overflow-hidden"
             >
               <div className="px-3.5 py-2.5 border-b border-slate-200/70 dark:border-white/10">
-                <div className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                <div
+                  translate="no"
+                  className="notranslate text-xs font-semibold text-slate-900 dark:text-white truncate"
+                >
                   {displayName}
                 </div>
                 <div className="text-[11px] text-slate-500 dark:text-slate-400">

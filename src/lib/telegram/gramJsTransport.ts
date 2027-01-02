@@ -231,17 +231,55 @@ export class GramJsTransport implements TelegramTransport {
     }
   }
 
+  private async uploadBufferAsInputFile(
+    data: Uint8Array,
+    filename: string,
+    onProgress?: (transferred: number, total: number) => void,
+    signal?: AbortSignal,
+  ) {
+    const { CustomFile } = await import('telegram/client/uploads');
+    const buffer = Buffer.from(data.buffer, data.byteOffset, data.byteLength);
+    const customFile = new CustomFile(filename, buffer.length, '', buffer);
+    const progressFn = Object.assign(
+      (progress: number) => {
+        if (signal?.aborted) {
+          progressFn.isCanceled = true;
+          return;
+        }
+        onProgress?.(Math.round(progress * buffer.length), buffer.length);
+      },
+      { isCanceled: Boolean(signal?.aborted) },
+    );
+    const onAbort = () => {
+      progressFn.isCanceled = true;
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    try {
+      // Pass maxBufferSize > buffer.length so GramJS never drops in-memory CustomFile.buffer
+      // for >20 MB files (otherwise GramJS falls back to filePath="" and throws
+      // "Either one of `buffer` or `filePath` should be specified").
+      return await this.client.uploadFile({
+        file: customFile,
+        workers: 1,
+        maxBufferSize: buffer.length + 1,
+        onProgress: progressFn,
+      });
+    } finally {
+      signal?.removeEventListener('abort', onAbort);
+    }
+  }
+
   async savePinnedIndex(index: TeleCloudIndex): Promise<void> {
     try {
       await this.ensureStorageChannel();
-      const { CustomFile } = await import('telegram/client/uploads');
+      const { Api } = await import('telegram');
       const jsonBytes = new TextEncoder().encode(JSON.stringify(index));
-      const buffer = Buffer.from(jsonBytes);
-      const file = new CustomFile(INDEX_FILENAME, buffer.length, '', buffer);
+      const inputFile = await this.uploadBufferAsInputFile(jsonBytes, INDEX_FILENAME);
       const sent = await this.client.sendFile(this.channelEntity, {
-        file,
+        file: inputFile,
         caption: 'telecloud:index:v1',
         forceDocument: true,
+        attributes: [new Api.DocumentAttributeFilename({ fileName: INDEX_FILENAME })],
       });
       await this.client.pinMessage(this.channelEntity, sent.id, { notify: false });
       const prevId = this.lastIndexMessageId;
@@ -266,18 +304,20 @@ export class GramJsTransport implements TelegramTransport {
         throw new DOMException('Aborted', 'AbortError');
       }
       await this.ensureStorageChannel();
-      const { CustomFile } = await import('telegram/client/uploads');
-      const buffer = Buffer.from(opts.data);
-      const file = new CustomFile(opts.filename, buffer.length, '', buffer);
+      const { Api } = await import('telegram');
+      const inputFile = await this.uploadBufferAsInputFile(
+        opts.data,
+        opts.filename,
+        opts.onProgress,
+        opts.signal,
+      );
       const sent = await this.client.sendFile(this.channelEntity, {
-        file,
+        file: inputFile,
         caption: opts.caption,
         forceDocument: true,
-        progressCallback: (progress: number) => {
-          opts.onProgress?.(Math.round(progress * buffer.length), buffer.length);
-        },
+        attributes: [new Api.DocumentAttributeFilename({ fileName: opts.filename })],
       });
-      return { messageId: sent.id, size: buffer.length };
+      return { messageId: sent.id, size: opts.data.byteLength };
     } catch (err) {
       throw parseTelegramError(err);
     }

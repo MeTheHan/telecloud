@@ -279,7 +279,10 @@ export function FileCard({
 
       {/* Clean 2-line metadata footer + subtle tag pills */}
       <div className="px-3 py-2.5 min-w-0">
-        <div className="font-semibold text-[13px] text-slate-900 dark:text-slate-100 truncate">
+        <div
+          translate="no"
+          className="notranslate font-semibold text-[13px] text-slate-900 dark:text-slate-100 truncate"
+        >
           {displayName}
         </div>
         <div className="flex items-center justify-between gap-2 mt-0.5">
